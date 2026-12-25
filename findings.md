@@ -52,3 +52,19 @@
     - 带缓存（SimpleKVCache 步进）：与 HF `generate(use_cache=True)` 20 tokens 100% 逐 token 相同。
   - `pytest tests/test_model.py` 8 项测试全绿（耗时 ~7.2s）。
 
+## P3 分页 KV Cache 与 Triton Kernel 实测（2026-12-26）
+
+- **Triton KV 写入 Kernel (`l0.cache.kv_write.store_kv_cache`)**：
+  - 核心逻辑：Grid `(num_tokens, num_kv_heads)`，分块向量大小 `BLOCK_D=128`；每个实例负责 1 个 token 的单个 head 的 128 维特征写入，单次 `tl.load` 和 `tl.store` 读写 256 字节（128 个 bfloat16），实现合并内存访存。
+  - 负数槽位支持：若 `slot < 0`（padding / 无需缓存）在 Kernel 内部直接 early return 跳过。
+  - Strided 访存：支持任意维度与布局的输入（原生支持 4D `[B, H, S, D]` 与 3D `[N, H, D]`），无需在调用前创建 `.contiguous()` 副本。
+  - 正确性对齐：在 `B∈{1, 2, 4}`、`S∈{1, 16, 19, 35}`、乱序槽位及负数掩码等 5 组参数组合下，与 PyTorch 纯参考实现对比 `k_cache` 与 `v_cache`，最大绝对误差为 `0.000000e+00`（`torch.equal` 逐位完全一致）。
+- **物理块管理器 (`l0.cache.block_manager.BlockManager`)**：
+  - 引用计数与块表映射：以 `block_size=16` 分页管理，支持 `allocate`、`append_slot`、`fork_sequence` 与 `free_sequence`。
+  - 块守恒定律验证：在 200 轮高频随机申请、块边界跨越生长、分支共享和释放的压力测试下，每一步均满足 `num_free + num_allocated == num_blocks`（全绿无泄漏）。
+- **端到端全模对齐实测 (`PagedKVCache` vs `SimpleKVCache`)**：
+  - Prefill 步：输入 prompt (9 tokens)，通过 `PagedKVCache` 计算的 logits 与 `SimpleKVCache` 绝对误差为 `0.000000e+00`。
+  - Decode 步：自回归 greedy 生成 15 tokens，通过动态 `append_slot` 与 `prepare_step`，生成的 token 序列 `[151667, 198, 99692, 3837, 20002, ...]` 与 `SimpleKVCache`（以及 HF 基线）100% 逐 token 完全吻合。
+  - 测试套件：`pytest tests/test_cache.py` 14 项测试全绿，全工程累计 22 项测试全绿（耗时 ~8.6s）。
+
+
