@@ -44,7 +44,7 @@ L0-inference-engine/
 │   ├── design.md            # 分页 KV、调度、Triton kernel 设计（中文）
 │   └── pi-models.json.example
 ├── benchmark/
-│   ├── run.py               # 吞吐 / TTFT / 显存 + HF/Ollama 对比
+│   ├── run.py               # 吞吐 / TTFT / 显存 + HF 基线对比
 │   └── report.md
 └── tests/
 ```
@@ -59,15 +59,14 @@ L0-inference-engine/
 | P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | Triton 写入结果与 torch 索引写入逐元素一致；block 分配/回收无泄漏 |
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | chunked prefill 与非分块结果一致；4 并发吞吐 > 串行 1.5× |
 | P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | `curl` 流式正常；Pi 选中 `local-engine` 对话成功；Trace 落 `$AICODING_TRACE_DIR` |
-| P6 | Benchmark + 文档 + 提交 | HF / Ollama 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；分阶段 git commit | 验收表全绿；`git status` 干净 |
+| P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；分阶段 git commit | 验收表全绿；`git status` 干净 |
 
 ## 风险与对策
 
-1. **Ollama 未安装**：需先装 Ollama 并 `ollama pull qwen3:0.6b`；若网络/权限受限，报告中标明基线未测并给出可复现命令，不伪造数据。
-2. **无 nvcc / flash_attn**：按 BOUNDARY 用 SDPA + Triton；Triton kernel 只做 KV 写入，避免 attention kernel 的编译风险。
-3. **显存 8G 且已被 Xwayland 占 ~2.5G**：0.6B bf16 权重 ~1.2G，KV 预算按剩余显存动态设定，避免 OOM。
-4. **SDPA gather 开销**：MVP 接受，benchmark 中如实记录，作为后续写 Triton attention kernel 的动机。
-5. **父仓库已跟踪 `BOUNDARY.md`**：子 git 接管后父仓库不再重复提交 L0 目录内容，保持父仓库 clean。
+1. **无 nvcc / flash_attn**：按 BOUNDARY 用 SDPA + Triton；Triton kernel 只做 KV 写入，避免 attention kernel 的编译风险。
+2. **显存 8G 且已被 Xwayland 占 ~2.5G**：0.6B bf16 权重 ~1.2G，KV 预算按剩余显存动态设定，避免 OOM。
+3. **SDPA gather 开销**：MVP 接受，benchmark 中如实记录，作为后续写 Triton attention kernel 的动机。
+4. **父仓库已跟踪 `BOUNDARY.md`**：子 git 接管后父仓库不再重复提交 L0 目录内容，保持父仓库 clean。
 
 ## 执行命令速查
 

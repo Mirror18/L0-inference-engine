@@ -7,7 +7,7 @@
 - 缺失依赖：`transformers`、`safetensors`、`tokenizers`、`fastapi`、`uvicorn`、`pydantic`、
   `httpx`、`pytest`、`huggingface_hub`、`sentencepiece`、`accelerate`。
 - pip index 可用（transformers 最新 5.27.1）；HF 可达，`Qwen/Qwen3-0.6B/config.json` 可下载。
-- `ollama` 命令不存在，无本地模型缓存，无 `AICODING_TRACE_DIR` 环境变量。
+- `ollama` 不在本任务范围（按要求移除 Ollama 基线）；无本地模型缓存，无 `AICODING_TRACE_DIR` 环境变量。
 - Pi `models.json` 已有 `litellm-paid`、`chinacpa` 等 provider，需新增 `local-engine`。
 
 ## Qwen3-0.6B config.json 关键参数
