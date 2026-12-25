@@ -1,7 +1,7 @@
 # L0 推理引擎 · 执行计划
 
 > 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
-> 状态：P0 完成，等待确认后从 P1 开始执行。
+> 状态：P2 完成，8 项测试全绿，与 HF 基线在 logits 和自回归生成上 100% 对齐。准备进入 P3。
 
 ## 架构选型
 
@@ -55,7 +55,7 @@ L0-inference-engine/
 |---|---|---|---|
 | P0 | 子 git + 环境勘察 | `git init -b main`；检查 GPU/torch/triton/依赖/HF 连通性 | ✅ 子仓库 `a33679a`，RTX 4060 8G、torch 2.5.1+cu121、triton 3.1.0、HF 可达 |
 | P1 | 依赖与模型下载 | `.venv`（`--system-site-packages`）装 `safetensors tokenizers fastapi uvicorn jinja2 httpx pytest huggingface_hub transformers`；下载 `Qwen/Qwen3-0.6B` 到 `models/`（gitignored） | ✅ 311 个权重张量、tokenizer + chat template 齐备；`python -m l0 check` 通过 |
-| P2 | Qwen3 前向 + 权重加载 | 纯 torch 实现，safetensors 映射到参数；RoPE/QK-Norm/SwiGLU/tie embeddings | 与 HF `Qwen3ForCausalLM` 在相同 prompt 下 greedy 输出逐 token 一致，logits 最大绝对误差可解释（bf16 浮点级别） |
+| P2 | Qwen3 前向 + 权重加载 | 纯 torch 实现，safetensors 映射到参数；RoPE/QK-Norm/SwiGLU/tie embeddings | ✅ 纯 torch 实现（RMSNorm/RoPE/QK-Norm/SwiGLU/tie embeddings）；logits 与 HF 最大误差 0.000000e+00，自回归 greedy 输出逐 token 一致；8/8 pytest 全绿 |
 | P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | Triton 写入结果与 torch 索引写入逐元素一致；block 分配/回收无泄漏 |
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | chunked prefill 与非分块结果一致；4 并发吞吐 > 串行 1.5× |
 | P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | `curl` 流式正常；Pi 选中 `local-engine` 对话成功；Trace 落 `$AICODING_TRACE_DIR` |
