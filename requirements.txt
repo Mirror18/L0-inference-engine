@@ -1,0 +1,15 @@
+# 推理热路径依赖（不含 transformers）
+safetensors>=0.5.2
+tokenizers>=0.21.0
+fastapi>=0.115.0
+uvicorn>=0.34.0
+pydantic>=2.10.0
+jinja2>=3.1.5
+httpx>=0.28.0
+
+# 正确性基线与 benchmark 对照（不进推理热路径）
+transformers==4.51.3
+huggingface_hub>=0.30.0
+
+# 测试
+pytest>=8.3.0
