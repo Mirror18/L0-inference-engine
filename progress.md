@@ -1,0 +1,9 @@
+# 进度记录
+
+- [x] P0 子 git 初始化（`a33679a`）、环境勘察、执行计划落盘（`task_plan.md` / `findings.md`）
+- [ ] P1 依赖与 Qwen3-0.6B 下载
+- [ ] P2 Qwen3 前向实现与 HF 对齐
+- [ ] P3 分页 KV Cache + Triton 写入 kernel
+- [ ] P4 continuous batching / chunked prefill / 采样
+- [ ] P5 OpenAI API + Trace + Pi 接入
+- [ ] P6 benchmark、文档、提交

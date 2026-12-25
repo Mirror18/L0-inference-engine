@@ -1,0 +1,82 @@
+# L0 推理引擎 · 执行计划
+
+> 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
+> 状态：P0 完成，等待确认后从 P1 开始执行。
+
+## 架构选型
+
+- 引擎核心只依赖 `torch / triton / safetensors / tokenizers / fastapi / uvicorn`；
+  `transformers` 仅用于 HF 正确性基线与 benchmark，不进推理热路径。
+- 模型：Qwen3-0.6B（28 层、hidden 1024、16 Q heads / 8 KV heads、head_dim 128、
+  RMSNorm + QK-Norm + RoPE θ=1e6 + SwiGLU、tie_word_embeddings、bf16）。
+- KV Cache：按 block 分页（block_size=16），每 block 存 `[block_size, 8, 128]` K/V；
+  block table 逻辑块→物理块映射，引用计数回收。
+- Attention：PyTorch SDPA（按 block table gather 成连续张量，GQA 用 `enable_gqa`）；
+  自写 Triton kernel 负责把新算出的 K/V 按 `slot_mapping` 散射写入分页缓存。
+- 调度：single-process 步进循环，continuous batching + chunked prefill，
+  每步 token 预算（`max_num_batched_tokens`）+ 序列数上限（`max_num_seqs`）；
+  没有抢占/重算（MVP 外），块不足时暂停接纳新请求。
+
+## 目录结构（规划）
+
+```
+L0-inference-engine/
+├── BOUNDARY.md
+├── task_plan.md  findings.md  progress.md
+├── l0/
+│   ├── __main__.py          # python -m l0 serve
+│   ├── config.py            # 模型/调度/服务配置（环境变量）
+│   ├── model/
+│   │   ├── loader.py        # safetensors 权重加载 + 权重名映射
+│   │   ├── qwen3.py         # RMSNorm/RoPE/QK-Norm/Attention/MLP/ForCausalLM
+│   │   └── tokenizer.py     # tokenizers BPE + chat template + 采样器
+│   ├── cache/
+│   │   ├── block_manager.py # 分页池、block table、refcount、free list
+│   │   └── kv_write.py      # Triton KV 写入 kernel
+│   ├── engine/
+│   │   ├── scheduler.py     # continuous batching + chunked prefill
+│   │   └── engine.py        # 单步 forward + 采样 + 请求状态机
+│   ├── api/
+│   │   ├── app.py           # FastAPI /healthz /v1/models /v1/chat/completions
+│   │   └── trace.py         # $AICODING_TRACE_DIR JSONL + X-Trace-Id
+│   └── cli.py               # serve / check 子命令
+├── docs/
+│   ├── design.md            # 分页 KV、调度、Triton kernel 设计（中文）
+│   └── pi-models.json.example
+├── benchmark/
+│   ├── run.py               # 吞吐 / TTFT / 显存 + HF/Ollama 对比
+│   └── report.md
+└── tests/
+```
+
+## 阶段与验收
+
+| 阶段 | 内容 | 执行要点 | 验收 |
+|---|---|---|---|
+| P0 | 子 git + 环境勘察 | `git init -b main`；检查 GPU/torch/triton/依赖/HF 连通性 | ✅ 子仓库 `a33679a`，RTX 4060 8G、torch 2.5.1+cu121、triton 3.1.0、HF 可达 |
+| P1 | 依赖与模型下载 | `.venv`（`--system-site-packages`）装 `safetensors tokenizers fastapi uvicorn jinja2 httpx pytest huggingface_hub transformers`；下载 `Qwen/Qwen3-0.6B` 到 `models/`（gitignored） | 权重/config/tokenizer 齐备；`python -m l0 check` 通过 |
+| P2 | Qwen3 前向 + 权重加载 | 纯 torch 实现，safetensors 映射到参数；RoPE/QK-Norm/SwiGLU/tie embeddings | 与 HF `Qwen3ForCausalLM` 在相同 prompt 下 greedy 输出逐 token 一致，logits 最大绝对误差可解释（bf16 浮点级别） |
+| P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | Triton 写入结果与 torch 索引写入逐元素一致；block 分配/回收无泄漏 |
+| P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | chunked prefill 与非分块结果一致；4 并发吞吐 > 串行 1.5× |
+| P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | `curl` 流式正常；Pi 选中 `local-engine` 对话成功；Trace 落 `$AICODING_TRACE_DIR` |
+| P6 | Benchmark + 文档 + 提交 | HF / Ollama 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；分阶段 git commit | 验收表全绿；`git status` 干净 |
+
+## 风险与对策
+
+1. **Ollama 未安装**：需先装 Ollama 并 `ollama pull qwen3:0.6b`；若网络/权限受限，报告中标明基线未测并给出可复现命令，不伪造数据。
+2. **无 nvcc / flash_attn**：按 BOUNDARY 用 SDPA + Triton；Triton kernel 只做 KV 写入，避免 attention kernel 的编译风险。
+3. **显存 8G 且已被 Xwayland 占 ~2.5G**：0.6B bf16 权重 ~1.2G，KV 预算按剩余显存动态设定，避免 OOM。
+4. **SDPA gather 开销**：MVP 接受，benchmark 中如实记录，作为后续写 Triton attention kernel 的动机。
+5. **父仓库已跟踪 `BOUNDARY.md`**：子 git 接管后父仓库不再重复提交 L0 目录内容，保持父仓库 clean。
+
+## 执行命令速查
+
+```bash
+cd /home/mirror/projects/dev/aicoding/L0-inference-engine
+python -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m l0 check
+.venv/bin/python -m l0 serve --host 127.0.0.1 --port 8000 --model models/Qwen3-0.6B
+curl -N http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-0.6b","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
