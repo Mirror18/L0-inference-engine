@@ -31,12 +31,15 @@
 
 ## 3. 文档规范
 
-- 全部中文；`docs/README.md` 为文档索引，新增文档必须登记。
+- 全部中文；`docs/README.md` 为 Diátaxis 四象限导航总入口，新增文档必须登记到总索引与对应象限的 `README.md`。
+- 象限职责：`docs/tutorials/`（从零上手）、`docs/how-to/`（具体任务）、`docs/reference/`（可查事实清单：API / CLI / 配置 / 存储）、
+  `docs/explanation/`（原理与取舍）、`docs/phase-reports/`（P0–P7 四段式阶段报告：目标 / 做了什么 / 问题与解决 / 验收对照）。
+- `docs/project_report.md` 为综合审查报告；`docs/pi-models.json.example` 保持 `docs/` 原位（外部脚本引用）。
 - `findings.md` **只记实测事实与数字**（带日期、命令、结果），不写推测；
   配置/环境变化就地更新，**不另建真相源文件**。
 - `task_plan.md` 记阶段、验收标准、执行命令；`progress.md` 只勾阶段状态。
-- `docs/design.md` 讲原理与取舍（为什么分页、为什么 SDPA + Triton 写 KV、
-  为什么 chunked prefill），不放事实清单。
+- `docs/explanation/paged-kv-and-scheduling.md` 等解释文档讲原理与取舍（为什么分页、为什么 SDPA + Triton 写 KV、
+  为什么 chunked prefill），不放事实清单；配置与接口事实统一进 `docs/reference/`。
 - `benchmark/report.md` 必须是可复现命令 + 原始数据表 + 结论，不得手写估算值。
 
 ## 4. Git 与提交规范
@@ -58,7 +61,7 @@
 | P3 | `cache/*`、`tests/test_cache.py` | Triton 写入 vs torch 参考逐元素一致；块守恒 |
 | P4 | `engine/*`、`tests/test_scheduler.py` | chunked prefill 等价；4 并发吞吐 > 串行 1.5× |
 | P5 | `api/*`、`docs/pi-models.json.example` | curl 流式 + 非流式；Pi `local-engine` 对话成功 |
-| P6 | `benchmark/report.md`、`docs/design.md` | 吞吐/TTFT/显存同表对比 HF 基线 |
+| P6 | `benchmark/report.md`、`docs/explanation/paged-kv-and-scheduling.md`、`docs/explanation/thinking-and-context.md` | 吞吐/TTFT/显存同表对比 HF 基线 |
 | P7 | `api/tool_calls.py`、`tests/test_tool_calls.py` | 56 项测试全绿；FakeEngine + 真实 tokenizer 覆盖非流式/流式 `tool_calls`、工具历史回填、`tool_choice`、非法 JSON 回退；真实 Qwen3-0.6B 实测返回 `tool_calls` 并在回填 `role="tool"` 结果后给出答案；经 L1 网关透传实测通过 |
 
 ## 6. 工作区初始化检查单

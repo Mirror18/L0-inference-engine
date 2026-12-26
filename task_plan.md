@@ -45,8 +45,14 @@ L0-inference-engine/
 │   ├── thinking.py          # 思考协议拆分 / enable_thinking
 │   └── tool_calls.py        # P7：<tool_call> 解析（流式/非流式）+ tool_calls 生成
 ├── docs/
-│   ├── design.md            # 分页 KV、调度、Triton kernel 设计（中文）
-│   └── pi-models.json.example
+│   ├── README.md            # Diátaxis 导航总入口
+│   ├── project_report.md    # 综合审查报告
+│   ├── pi-models.json.example  # Pi 接入示例（保持原位）
+│   ├── tutorials/quickstart.md
+│   ├── how-to/
+│   ├── reference/           # api / cli / config / storage
+│   ├── explanation/         # paged-kv-and-scheduling / thinking-and-context / tool-call-protocol
+│   └── phase-reports/       # P0–P7
 ├── benchmark/
 │   ├── run.py               # 吞吐 / TTFT / 显存 + HF 基线对比
 │   └── report.md
@@ -63,7 +69,7 @@ L0-inference-engine/
 | P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | ✅ Triton 写入结果与 torch 索引写入逐位一致；块守恒无泄漏；端到端 logits 误差 0.0，逐 token 一致 |
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | ✅ 28 项测试全绿；chunked prefill 等价；4 并发吞吐 2.25×（>1.5×） |
 | P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | ✅ 33 项测试全绿；curl 流式/非流式正常；Pi 选中 `local-engine` 对话成功；Trace 规范落地 |
-| P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；思考协议与上下文边界修复；分阶段 git commit | ✅ 41 项测试全绿；吞吐 3.16×；TTFT/显存同表；Pi thinking off/medium/high 实测通过；`git status` 干净 |
+| P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/explanation/paged-kv-and-scheduling.md`、`docs/explanation/thinking-and-context.md`、`benchmark/report.md`；思考协议与上下文边界修复；分阶段 git commit | ✅ 41 项测试全绿；吞吐 3.16×；TTFT/显存同表；Pi thinking off/medium/high 实测通过；`git status` 干净 |
 | P7 | 为 L2 按需补齐 OpenAI 原生工具调用 | `api/tool_calls.py`（流式/非流式 `<tool_call>` 解析）；`api/app.py` 支持 `tools` / `tool_choice`、assistant `tool_calls` 与 `role=tool` 消息模板渲染、流式 `delta.tool_calls` 与 `finish_reason=tool_calls`；`tests/test_tool_calls.py`；文档同步 | ✅ 56 项测试全绿（新增 15 项 FakeEngine + 真实 tokenizer，无 GPU 依赖）；真实 Qwen3-0.6B 非流式/流式工具调用与 tool 结果回填实测通过；经 L1 网关透传实测通过 |
 
 ## 风险与对策

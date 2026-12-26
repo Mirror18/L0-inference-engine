@@ -243,7 +243,7 @@ def normalize_messages(messages: list[ChatMessage]) -> list[dict[str, Any]]:
 def resolve_tools(req: ChatCompletionRequest) -> list[dict[str, Any]] | None:
     """按 tool_choice 计算要注入模板的 tools：none 不渲染；function 过滤到指定工具。
 
-    "required" 仅透传 tools（不做解码期强制，Qwen3-0.6B MVP 取舍见 docs/design.md）。
+    "required" 仅透传 tools（不做解码期强制，Qwen3-0.6B MVP 取舍见 docs/explanation/tool-call-protocol.md）。
     """
     if not req.tools:
         return None

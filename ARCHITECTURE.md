@@ -68,20 +68,20 @@ config.py              只读配置（共享层，无上游依赖）            
 6. **不写空壳函数**：未实现的阶段只用 `__init__.py` 占位并注明阶段，不创建会被误调用的假实现。
 7. **实测数字入档**：每阶段把可复现的测量值写入 `findings.md`，不写"大概/应该/可能"。
 
-## 5. 目录规范
+## 5. 目录规范与文档架构
 
 ```
 L0-inference-engine/
 ├── BOUNDARY.md          # 目标、MVP 范围、验收标准、层间契约（父仓库也跟踪）
 ├── ARCHITECTURE.md      # 本文件：架构与依赖约束
 ├── CONVENTIONS.md       # 代码 / 文档 / 测试 / 提交规范
+├── README.md            # 项目概览与文档导航
 ├── task_plan.md         # 阶段计划、执行命令、风险
 ├── findings.md          # 实测事实与数字（带日期）
 ├── progress.md          # 阶段勾选
 ├── requirements.txt     # 依赖清单（区分热路径 / 基线）
 ├── pytest.ini           # pythonpath = .
 ├── .gitignore           # 忽略 .venv / models / 缓存
-├── benchmark/           # P6：run.py + report.md + results.json（gitignored）
 ├── cli.py               # 入口（serve / check）
 ├── config.py            # 只读配置（环境变量 / CLI）
 ├── model/               # ✅ P2：loader.py / qwen3.py / tokenizer.py
@@ -89,12 +89,25 @@ L0-inference-engine/
 ├── engine/              # ✅ P4：scheduler.py / engine.py
 ├── api/                 # ✅ P5-P7：app.py / trace.py / thinking.py / tool_calls.py
 ├── tests/               # pytest 测试，test_<模块>.py
-├── docs/                # 中文设计文档与配置示例
-│   ├── README.md        # 文档索引
-│   ├── design.md        # P3-P6：分页 KV / 调度 / Triton kernel
-│   └── pi-models.json.example  # P5：Pi 接入示例
-└── benchmark/           # P6：run.py + report.md
+├── benchmark/           # P6：run.py + report.md + results.json（gitignored）
+└── docs/                # Diátaxis 四象限 + phase-reports
+    ├── README.md                       # 文档导航总入口
+    ├── project_report.md               # 综合审查报告
+    ├── pi-models.json.example          # P5：Pi 接入示例（保持原位）
+    ├── tutorials/quickstart.md         # 从零上手
+    ├── how-to/                         # connect-to-pi / enable-thinking-control / use-tool-calling
+    ├── reference/                      # api / cli / config / storage（事实清单）
+    ├── explanation/                    # paged-kv-and-scheduling / thinking-and-context / tool-call-protocol
+    └── phase-reports/                  # P0–P7 四段式阶段报告
 ```
+
+**文档架构约定（Diátaxis 四象限）**：
+- `docs/tutorials/` 教新手走通一条路；`docs/how-to/` 让人完成具体任务；
+- `docs/reference/` 只放可查的事实清单（API / CLI / 配置 / 存储，带日期口径）；
+- `docs/explanation/` 讲原理与取舍（分页 KV / 思考协议 / 工具调用协议）；
+- `docs/phase-reports/` 按阶段记录目标、实现、问题与验收对照；
+- `findings.md` 是唯一实测事实源，配置变化就地更新；
+- 新增文档必须登记到 `docs/README.md` 及对应象限的 `README.md`。
 
 ## 6. 与外层契约的关系
 
@@ -106,5 +119,5 @@ L0-inference-engine/
   请求字段 `tools` / `tool_choice`；消息支持 assistant `tool_calls` 与 `role="tool"`（`tool_call_id` / `name`）；
   响应返回 `tool_calls`（流式 `delta.tool_calls`，带 `index`/`id`/`type`/`function`），有工具调用时
   `finish_reason="tool_calls"`。`tool_choice`：`none` 不渲染工具；对象 `{type:"function", function:{name}}`
-  过滤为指定工具；`auto` / `required` 渲染全部工具（`required` 不做解码期强制，MVP 取舍见 `docs/design.md` §7）。
+  过滤为指定工具；`auto` / `required` 渲染全部工具（`required` 不做解码期强制，MVP 取舍见 `docs/explanation/tool-call-protocol.md`）。
 - L0 只按 Qwen3 chat template 渲染工具定义并返回 `tool_calls`，**不执行工具**；工具执行与 `role="tool"` 结果回填由 L2 负责。

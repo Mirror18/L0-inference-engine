@@ -30,12 +30,14 @@ L0-inference-engine/
 ├── api/                 # FastAPI 服务、Trace 日志、思考协议与工具调用解析
 ├── tests/               # pytest 测试（按模块对应）
 ├── benchmark/           # 吞吐 / TTFT / 显存基准，对比 HuggingFace 基线
-└── docs/                # 设计文档、测试/规范/计划文档索引、Pi 配置示例
+└── docs/                # Diátaxis 四象限 + phase-reports + 综合报告 + Pi 配置示例
 ```
 
 ## 文档导航
 
 从 [`docs/README.md`](docs/README.md) 进入完整索引：
 `BOUNDARY.md`（边界与验收）、`ARCHITECTURE.md`（架构与依赖方向）、
-`CONVENTIONS.md`（代码/测试/提交规范）、`docs/design.md`（分页 KV / 调度 / kernel 设计）、
-`benchmark/report.md`（基准结果）。
+`CONVENTIONS.md`（代码/测试/提交规范）、`docs/project_report.md`（综合审查报告）、
+`docs/explanation/`（分页 KV / 调度 / kernel / 思考协议 / 工具调用协议）、
+`docs/reference/`（API / CLI / 配置 / 存储）、`docs/tutorials/quickstart.md`、
+`docs/how-to/`、`docs/phase-reports/P0–P7`，以及 `benchmark/report.md`（基准结果）。
