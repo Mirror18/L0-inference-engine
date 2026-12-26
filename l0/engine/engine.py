@@ -51,6 +51,8 @@ class Engine:
         self._generator = torch.Generator(device=self.device)
         if seed is not None:
             self._generator.manual_seed(seed)
+        self.on_token: callable[[str, int], None] | None = None
+        self.on_finish: callable[[Request], None] | None = None
 
     @property
     def num_requests(self) -> int:
@@ -141,17 +143,33 @@ class Engine:
         ts = perf_counter() if now is None else now
         self.scheduler.apply_step(spec, sampled, now=ts)
 
+        for req_id, tok_id in sampled.items():
+            if self.on_token is not None:
+                self.on_token(req_id, tok_id)
+
         # 4. 检查终止条件并释放物理块
         for req_id in sample_req_ids:
-            req = self.scheduler.running[req_id]
+            req = self.scheduler.running.get(req_id)
+            if req is None:
+                continue
+            fin_reason: str | None = None
             if req.num_new_tokens >= req.sampling_params.max_tokens:
-                self.scheduler.finish_request(req_id, "length", now=ts)
+                fin_reason = "length"
             elif (not req.sampling_params.ignore_eos) and req.output_token_ids[-1] in self.tokenizer.stop_token_ids:
-                self.scheduler.finish_request(req_id, "stop", now=ts)
+                fin_reason = "stop"
             elif req.output_token_ids[-1] == self.model_cfg.eos_token_id:
-                self.scheduler.finish_request(req_id, "stop", now=ts)
+                fin_reason = "stop"
+
+            if fin_reason is not None:
+                self.scheduler.finish_request(req_id, fin_reason, now=ts)
+                if self.on_finish is not None:
+                    self.on_finish(req)
 
         return spec
+
+    def abort_request(self, req_id: str) -> Request | None:
+        """中止未完成的请求并释放其物理块。"""
+        return self.scheduler.abort_request(req_id)
 
     def generate(
         self,

@@ -1,0 +1,236 @@
+"""P5 验收测试：OpenAI 兼容 API、SSE 流式、Trace 日志与块守恒。"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import torch
+
+from l0.api.app import create_app
+from l0.config import SchedulerConfig
+from l0.engine.engine import Engine
+from l0.model.loader import load_model
+from l0.model.tokenizer import TokenizerWrapper
+
+
+@pytest.fixture(scope="module")
+def shared_engine() -> Engine:
+    """模块级复用模型与 Engine 实例。"""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = load_model("models/Qwen3-0.6B", device=device, dtype=torch.bfloat16)
+    tok = TokenizerWrapper.from_dir("models/Qwen3-0.6B")
+    cfg = SchedulerConfig(block_size=16, num_blocks=64, max_num_batched_tokens=256, max_num_seqs=4)
+    return Engine(model=model, tokenizer=tok, sched_cfg=cfg, device=device, seed=42)
+
+
+@pytest.fixture
+def app(shared_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AICODING_TRACE_DIR", str(tmp_path / "traces"))
+    app_instance = create_app(shared_engine)
+    yield app_instance
+    # 测试完成后停止后台 step 任务
+    asyncio.run(app_instance.state.async_engine.stop())
+
+
+def test_healthz_and_models(app) -> None:
+    """验证健康检查与模型列表接口规范。"""
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/healthz")
+            assert resp.status_code == 200
+            assert resp.json() == {"status": "ok"}
+
+            resp_models = await client.get("/v1/models")
+            assert resp_models.status_code == 200
+            data = resp_models.json()
+            assert data.get("object") == "list"
+            model_ids = [m["id"] for m in data.get("data", [])]
+            assert "qwen3-0.6b" in model_ids
+
+    asyncio.run(_run())
+
+
+def test_chat_completion_non_streaming(app, tmp_path: Path) -> None:
+    """验证非流式 chat/completions 接口、Trace JSONL 记录与 X-Trace-Id 传播。"""
+    async def _run():
+        trace_dir = tmp_path / "traces"
+        trace_file = trace_dir / "trace.jsonl"
+
+        transport = httpx.ASGITransport(app=app)
+        custom_trace_id = "tr_test_nonstream_12345"
+        custom_span_id = "sp_parent_test"
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            payload = {
+                "model": "qwen3-0.6b",
+                "messages": [{"role": "user", "content": "你好，请用一句话介绍你自己。"}],
+                "max_tokens": 16,
+                "temperature": 0.0,
+                "stream": False,
+            }
+            resp = await client.post(
+                "/v1/chat/completions",
+                json=payload,
+                headers={"X-Trace-Id": custom_trace_id, "X-Parent-Span-Id": custom_span_id},
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("x-trace-id") == custom_trace_id
+
+            data = resp.json()
+            assert data.get("object") == "chat.completion"
+            assert data.get("model") == "qwen3-0.6b"
+            choices = data.get("choices", [])
+            assert len(choices) == 1
+            msg = choices[0].get("message", {})
+            assert msg.get("role") == "assistant"
+            assert len(msg.get("content", "")) > 0
+            assert choices[0].get("finish_reason") in ("stop", "length")
+
+            usage = data.get("usage", {})
+            assert usage.get("prompt_tokens") > 0
+            assert usage.get("completion_tokens") > 0
+            assert usage.get("total_tokens") == usage["prompt_tokens"] + usage["completion_tokens"]
+
+        # 验证 Trace 文件记录
+        assert trace_file.is_file()
+        lines = [
+            json.loads(line) for line in trace_file.read_text(encoding="utf-8").strip().split("\n")
+        ]
+        assert len(lines) >= 1
+        tr = lines[-1]
+        assert tr["trace_id"] == custom_trace_id
+        assert tr["parent_id"] == custom_span_id
+        assert tr["layer"] == "L0"
+        assert tr["kind"] == "llm"
+        assert tr["name"] == "chat_completion"
+        assert tr["model"] == "qwen3-0.6b"
+        assert tr["status"] == "ok"
+        assert tr["input_tokens"] == usage["prompt_tokens"]
+        assert tr["output_tokens"] == usage["completion_tokens"]
+        assert tr["latency_ms"] > 0
+        assert tr["attrs"]["stream"] is False
+
+    asyncio.run(_run())
+
+
+def test_chat_completion_streaming(app, tmp_path: Path) -> None:
+    """验证 SSE 流式 chat/completions 接口契约及分块组装。"""
+    async def _run():
+        trace_dir = tmp_path / "traces"
+        trace_file = trace_dir / "trace.jsonl"
+
+        transport = httpx.ASGITransport(app=app)
+        custom_trace_id = "tr_test_streaming_9999"
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            payload = {
+                "model": "qwen3-0.6b",
+                "messages": [{"role": "user", "content": "1+1等于几？"}],
+                "max_tokens": 12,
+                "temperature": 0.0,
+                "stream": True,
+            }
+            resp = await client.post(
+                "/v1/chat/completions",
+                json=payload,
+                headers={"X-Trace-Id": custom_trace_id},
+            )
+            assert resp.status_code == 200
+            assert "text/event-stream" in resp.headers.get("content-type", "")
+            assert resp.headers.get("x-trace-id") == custom_trace_id
+
+            chunks = []
+            assembled_text = ""
+            has_done = False
+
+            for raw_line in resp.text.split("\n"):
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line == "data: [DONE]":
+                    has_done = True
+                    continue
+                if line.startswith("data: "):
+                    chunk_data = json.loads(line[len("data: ") :])
+                    chunks.append(chunk_data)
+                    delta = chunk_data["choices"][0].get("delta", {})
+                    content = delta.get("content", "")
+                    if content:
+                        assembled_text += content
+
+            assert has_done, "SSE 流应以 data: [DONE] 结尾"
+            assert len(chunks) >= 2, "应至少包含首包和结束包"
+            assert chunks[0]["choices"][0]["delta"].get("role") == "assistant"
+            assert chunks[-1]["choices"][0]["finish_reason"] in ("stop", "length")
+            assert len(assembled_text) > 0
+
+        # 验证 Trace 文件包含 stream=True
+        assert trace_file.is_file()
+        lines = [
+            json.loads(line) for line in trace_file.read_text(encoding="utf-8").strip().split("\n")
+        ]
+        last_tr = lines[-1]
+        assert last_tr["trace_id"] == custom_trace_id
+        assert last_tr["attrs"]["stream"] is True
+
+    asyncio.run(_run())
+
+
+def test_validation_errors(app) -> None:
+    """验证参数非法时的 400 校验错误。"""
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 空 messages
+            resp = await client.post("/v1/chat/completions", json={"messages": []})
+            assert resp.status_code == 400
+            assert "messages 不能为空" in resp.json().get("detail", "")
+
+            # 超出 max_model_len
+            resp_len = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "你好"}],
+                    "max_tokens": 10000,
+                },
+            )
+            assert resp_len.status_code == 400
+            assert "超过 max_model_len" in resp_len.json().get("detail", "")
+
+    asyncio.run(_run())
+
+
+def test_concurrent_requests_and_block_invariants(app, shared_engine: Engine) -> None:
+    """验证多请求并发时各序列正确生成，且完成后物理块守恒无泄漏。"""
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        bm = shared_engine.block_manager
+        initial_free = bm.num_free_blocks
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async def call(idx: int):
+                return await client.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "qwen3-0.6b",
+                        "messages": [{"role": "user", "content": f"第{idx}个测试问题：写一句话。"}],
+                        "max_tokens": 8,
+                        "temperature": 0.0,
+                        "stream": False,
+                    },
+                )
+
+            responses = await asyncio.gather(call(1), call(2), call(3))
+            for r in responses:
+                assert r.status_code == 200
+                assert len(r.json()["choices"][0]["message"]["content"]) > 0
+
+        # 验证并发请求结束后，所有物理块均已归还，无内存泄漏
+        assert bm.check_invariants()
+        assert bm.num_free_blocks == initial_free
+
+    asyncio.run(_run())

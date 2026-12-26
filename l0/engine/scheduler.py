@@ -253,3 +253,18 @@ class Scheduler:
         self.block_manager.free_sequence(req_id)
         self.finished.append(req)
         return req
+
+    def abort_request(self, req_id: str, now: float | None = None) -> Request | None:
+        """中止未完成的请求（waiting 或 running）并释放物理块。"""
+        if req_id in self.running:
+            return self.finish_request(req_id, "abort", now=now)
+        for req in list(self.waiting):
+            if req.req_id == req_id:
+                self.waiting.remove(req)
+                req.status = "finished"
+                req.finish_reason = "abort"
+                req.finished_at = perf_counter() if now is None else now
+                self.block_manager.free_sequence(req_id)
+                self.finished.append(req)
+                return req
+        return None

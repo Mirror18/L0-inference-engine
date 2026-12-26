@@ -1,7 +1,7 @@
 # L0 推理引擎 · 执行计划
 
 > 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
-> 状态：P4 完成，28 项测试全绿，4 并发吞吐 2.25×（>1.5× 验收），块分配守恒无泄漏。准备进入 P5。
+> 状态：P5 完成，33 项测试全绿，curl 流式/非流式通过，Pi 选中 `local-engine` 对话成功，Trace 规范落地。准备进入 P6。
 
 ## 架构选型
 
@@ -58,7 +58,7 @@ L0-inference-engine/
 | P2 | Qwen3 前向 + 权重加载 | 纯 torch 实现，safetensors 映射到参数；RoPE/QK-Norm/SwiGLU/tie embeddings | ✅ 纯 torch 实现（RMSNorm/RoPE/QK-Norm/SwiGLU/tie embeddings）；logits 与 HF 最大误差 0.000000e+00，自回归 greedy 输出逐 token 一致；8/8 pytest 全绿 |
 | P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | ✅ Triton 写入结果与 torch 索引写入逐位一致；块守恒无泄漏；端到端 logits 误差 0.0，逐 token 一致 |
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | ✅ 28 项测试全绿；chunked prefill 等价；4 并发吞吐 2.25×（>1.5×） |
-| P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | `curl` 流式正常；Pi 选中 `local-engine` 对话成功；Trace 落 `$AICODING_TRACE_DIR` |
+| P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | ✅ 33 项测试全绿；curl 流式/非流式正常；Pi 选中 `local-engine` 对话成功；Trace 规范落地 |
 | P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；分阶段 git commit | 验收表全绿；`git status` 干净 |
 
 ## 风险与对策

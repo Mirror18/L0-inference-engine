@@ -88,4 +88,27 @@
     这是 GPU bf16 kernel 级确定性限制，非调度逻辑错误；HF 自身 batched generate 亦存在同类行为。
 - **测试套件**：`pytest -q` 28 项全绿（耗时 ~17.3s）。
 
+## 6. P5 OpenAI API、Trace 与 Pi 接入实测（2026-12-26）
+
+- **接口契约实测**：
+  - `GET /healthz` → `200 {"status":"ok"}`；
+  - `GET /v1/models` → `200 {"object":"list","data":[{"id":"qwen3-0.6b","object":"model","created":1700000000,"owned_by":"l0"}]}`；
+  - `POST /v1/chat/completions`（非流式）：返回完整 JSON，含 `choices[0].message`、`finish_reason`、`usage`（prompt/completion/total tokens）以及响应头 `X-Trace-Id`；
+  - `POST /v1/chat/completions`（流式）：返回 `text/event-stream`，首包给出 `role: assistant`，逐 token 产出增量 `delta.content`，尾包给出 `finish_reason`，并以 `data: [DONE]` 规范终结。
+- **Trace JSONL 契约实测**：
+  - 写入 `$AICODING_TRACE_DIR/trace.jsonl`，字段与 `docs/integration.md` 完全一致：
+    `layer="L0"`, `kind="llm"`, `name="chat_completion"`, `cost_usd=0.0`, `input_tokens`, `output_tokens`, `latency_ms`, `trace_id`, `span_id`, `parent_id`；
+  - 请求头透传 `X-Trace-Id`（如传入则沿用，未传则生成 `tr_...`）；
+  - `attrs` 包含 `stream`、`finish_reason`、`ttft_ms`。
+- **Pi 端到端接入实测**：
+  - 配置 `~/.pi/agent/models.json` 增加 `local-engine` provider；
+  - `pi --list-models local-engine` 正确识别 `qwen3-0.6b`；
+  - 实测命令：
+    `pi -p --no-tools --provider local-engine --model qwen3-0.6b "请用一句话回答：地球围绕什么公转？"`
+    成功流式交互并输出：`<think>...</think>\n\n地球绕太阳公转。`；
+  - **重要机制发现**：Pi 内部 `clampMaxTokensToContext` 默认保留 `CONTEXT_SAFETY_TOKENS = 4096`，若 `models.json` 中 `contextWindow` 仅配置 4096，在带系统提示词（~1890 tokens）请求时剩余空间计算为负，导致输出 token 上限被钳位为 1。将 `models.json` 与 `pi-models.json.example` 的 `contextWindow` 配为 `32768`（Qwen3-0.6B 硬件支持 40960），解除钳位。
+- **物理块守恒**：
+  - 并发 3 请求完成后，`eng.block_manager.num_free_blocks == num_blocks`，无任何泄漏。
+- **测试套件**：33 项 pytest 全绿（耗时 ~20.5s）。
+
 

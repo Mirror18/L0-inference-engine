@@ -1,0 +1,23 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "local-engine": {
+      "name": "L0 本地自研推理引擎",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "apiKey": "sk-local",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "qwen3-0.6b",
+          "name": "Qwen3-0.6B (Local L0 Engine)",
+          "contextWindow": 32768,
+          "maxTokens": 1024,
+          "input": [
+            "text"
+          ],
+          "reasoning": false
+        }
+      ]
+    }
+  }
+}

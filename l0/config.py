@@ -66,7 +66,7 @@ class SchedulerConfig:
     num_blocks: int = 512          # 512 * 16 * 8 * 128 * 2 * 2 bytes ≈ 256 MiB
     max_num_batched_tokens: int = 2048
     max_num_seqs: int = 16
-    max_model_len: int = 4096
+    max_model_len: int = 8192
     gpu_memory_utilization: float = 0.80
 
     @classmethod
@@ -78,7 +78,7 @@ class SchedulerConfig:
             num_blocks=env_int("L0_NUM_BLOCKS", 512),
             max_num_batched_tokens=env_int("L0_MAX_BATCHED_TOKENS", 2048),
             max_num_seqs=env_int("L0_MAX_NUM_SEQS", 16),
-            max_model_len=env_int("L0_MAX_MODEL_LEN", 4096),
+            max_model_len=env_int("L0_MAX_MODEL_LEN", 8192),
             gpu_memory_utilization=float(os.environ.get("L0_GPU_MEM_UTIL", "0.80")),
         )
 
