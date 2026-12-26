@@ -18,6 +18,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.thinking import ThinkTagParser, split_think_tags, strip_think_tags_in_messages
+from api.tool_calls import (
+    ToolCallStreamParser,
+    parse_tool_calls,
+    to_stream_deltas,
+)
 from api.trace import (
     generate_span_id,
     generate_trace_id,
@@ -32,10 +37,40 @@ from model.tokenizer import TokenizerWrapper
 logger = logging.getLogger("l0.api")
 
 
+class ToolFunction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    description: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class ToolSpec(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    type: str = "function"
+    function: ToolFunction
+
+
+class ToolCallFunction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str = ""
+    arguments: Any = ""
+
+
+class ToolCallMessage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = ""
+    type: str = "function"
+    function: ToolCallFunction = Field(default_factory=ToolCallFunction)
+
+
 class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="ignore")
     role: str
     content: Any = ""
+    tool_calls: list[ToolCallMessage] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
+    reasoning_content: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -54,6 +89,9 @@ class ChatCompletionRequest(BaseModel):
     chat_template_kwargs: dict[str, Any] | None = None
     enable_thinking: bool | None = None
     reasoning_effort: str | None = None
+    # OpenAI 工具调用字段：tools / tool_choice（透传进 Qwen3 chat template）
+    tools: list[ToolSpec] | None = None
+    tool_choice: Any = None
 
     def resolve_enable_thinking(self) -> bool | None:
         """解析思考开关：None=模板默认（开启），False=关闭思考，True=开启思考。"""
@@ -154,25 +192,72 @@ class AsyncEngine:
         return self._requests.get(req_id)
 
 
-def normalize_messages(messages: list[ChatMessage]) -> list[dict[str, str]]:
-    """规范化消息列表为 jinja2 template 可处理的 role / content 字符串字典。"""
-    result: list[dict[str, str]] = []
+def content_to_text(content: Any) -> str:
+    """把 OpenAI 消息 content（字符串 / 多段列表 / None）归一为字符串。"""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts: list[str] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                texts.append(str(part.get("text", "")))
+            elif isinstance(part, str):
+                texts.append(part)
+        return "".join(texts)
+    return str(content)
+
+
+def normalize_messages(messages: list[ChatMessage]) -> list[dict[str, Any]]:
+    """规范化消息为 jinja2 chat template 可处理的字典（保留 tool_calls / tool_call_id）。"""
+    result: list[dict[str, Any]] = []
     for msg in messages:
-        content = msg.content
-        if isinstance(content, list):
-            texts: list[str] = []
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    texts.append(part.get("text", ""))
-                elif isinstance(part, str):
-                    texts.append(part)
-            content_str = "".join(texts)
-        elif isinstance(content, str):
-            content_str = content
-        else:
-            content_str = str(content)
-        result.append({"role": msg.role, "content": content_str})
+        item: dict[str, Any] = {
+            "role": msg.role,
+            "content": content_to_text(msg.content),
+        }
+        if msg.role == "assistant" and msg.tool_calls:
+            item["tool_calls"] = [
+                {
+                    "id": tc.id or f"call_{idx}",
+                    "type": tc.type or "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments,
+                    },
+                }
+                for idx, tc in enumerate(msg.tool_calls)
+            ]
+        if msg.role == "tool":
+            if msg.tool_call_id:
+                item["tool_call_id"] = msg.tool_call_id
+            if msg.name:
+                item["name"] = msg.name
+        if msg.role == "assistant" and msg.reasoning_content:
+            item["reasoning_content"] = msg.reasoning_content
+        result.append(item)
     return result
+
+
+def resolve_tools(req: ChatCompletionRequest) -> list[dict[str, Any]] | None:
+    """按 tool_choice 计算要注入模板的 tools：none 不渲染；function 过滤到指定工具。
+
+    "required" 仅透传 tools（不做解码期强制，Qwen3-0.6B MVP 取舍见 docs/design.md）。
+    """
+    if not req.tools:
+        return None
+    choice = req.tool_choice
+    if choice == "none":
+        return None
+    selected = req.tools
+    if isinstance(choice, dict):
+        fn = choice.get("function")
+        wanted = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(wanted, str) and wanted:
+            selected = [t for t in req.tools if t.function.name == wanted]
+    dumped = [t.model_dump(exclude_none=True) for t in selected]
+    return dumped or None
 
 
 def create_app(engine: Engine) -> FastAPI:
@@ -227,9 +312,13 @@ def create_app(engine: Engine) -> FastAPI:
 
         norm_msgs = strip_think_tags_in_messages(normalize_messages(req.messages))
         enable_thinking = req.resolve_enable_thinking()
+        tools = resolve_tools(req)
         try:
             prompt_text = engine.tokenizer.apply_chat_template(
-                norm_msgs, add_generation_prompt=True, enable_thinking=enable_thinking
+                norm_msgs,
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+                tools=tools,
             )
             prompt_token_ids = engine.tokenizer.encode(prompt_text)
         except Exception as e:
@@ -271,24 +360,49 @@ def create_app(engine: Engine) -> FastAPI:
         if req.stream:
             async def sse_stream() -> AsyncIterator[str]:
                 output_tokens: list[int] = []
-                reasoning_text = ""
-                answer_text = ""
                 prev_raw = ""
                 finish_reason = "stop"
                 err_msg: str | None = None
+                tool_parser = ToolCallStreamParser()
+                tool_calls: list[dict[str, Any]] = []
                 queue = await async_engine.add_request(req_id, prompt_token_ids, params)
-                try:
-                    # 首包：空 delta + role
-                    first_chunk = {
+
+                def sse_chunk(delta_obj: dict[str, Any], finish: str | None = None) -> str:
+                    payload = {
                         "id": req_id,
                         "object": "chat.completion.chunk",
                         "created": created_ts,
                         "model": req.model,
-                        "choices": [
-                            {"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}
-                        ],
+                        "choices": [{"index": 0, "delta": delta_obj, "finish_reason": finish}],
                     }
-                    yield f"data: {json.dumps(first_chunk, ensure_ascii=False)}\n\n"
+                    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+                def feed_content(content_delta: str) -> tuple[str, list[dict[str, Any]]]:
+                    """把正文增量送入工具调用解析器；完整块转成带 index 的 delta.tool_calls。"""
+                    if not content_delta:
+                        return "", []
+                    emitted_text, new_calls = tool_parser.feed(content_delta)
+                    start_index = len(tool_calls)
+                    tool_calls.extend(new_calls)
+                    return emitted_text, to_stream_deltas(new_calls, start_index)
+
+                def emit_delta(
+                    reasoning_delta: str = "",
+                    content_delta: str = "",
+                    tool_delta: list[dict[str, Any]] | None = None,
+                ) -> str:
+                    delta_obj: dict[str, Any] = {}
+                    if reasoning_delta:
+                        delta_obj["reasoning_content"] = reasoning_delta
+                    if content_delta:
+                        delta_obj["content"] = content_delta
+                    if tool_delta:
+                        delta_obj["tool_calls"] = tool_delta
+                    return sse_chunk(delta_obj) if delta_obj else ""
+
+                try:
+                    # 首包：空 delta + role
+                    yield sse_chunk({"role": "assistant", "content": ""})
 
                     while True:
                         token_id, reason = await queue.get()
@@ -303,31 +417,22 @@ def create_app(engine: Engine) -> FastAPI:
                                 prev_raw = stable_text
                             else:
                                 raw_delta = ""
-                            r_delta, c_delta = parser.feed(raw_delta)
-                            reasoning_text += r_delta
-                            answer_text += c_delta
-                            if r_delta or c_delta:
-                                delta_obj: dict[str, Any] = {}
-                                if r_delta:
-                                    delta_obj["reasoning_content"] = r_delta
-                                if c_delta:
-                                    delta_obj["content"] = c_delta
-                                chunk = {
-                                    "id": req_id,
-                                    "object": "chat.completion.chunk",
-                                    "created": created_ts,
-                                    "model": req.model,
-                                    "choices": [
-                                        {"index": 0, "delta": delta_obj, "finish_reason": None}
-                                    ],
-                                }
-                                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                            if raw_delta:
+                                r_delta, c_delta = parser.feed(raw_delta)
+                                c_out, tool_delta = feed_content(c_delta)
+                                chunk_str = emit_delta(
+                                    reasoning_delta=r_delta,
+                                    content_delta=c_out,
+                                    tool_delta=tool_delta,
+                                )
+                                if chunk_str:
+                                    yield chunk_str
 
                         if reason is not None:
                             finish_reason = reason
                             break
 
-                    # 流结束：把暂缓的尾部（含可能的 U+FFFD）一次性补齐
+                    # 流结束：把暂缓的尾部（含可能的 U+FFFD / think / tool_call 标签）一次性补齐
                     final_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
                     if final_text.startswith(prev_raw) and len(final_text) > len(prev_raw):
                         r_tail, c_tail = parser.feed(final_text[len(prev_raw):])
@@ -335,34 +440,21 @@ def create_app(engine: Engine) -> FastAPI:
                     else:
                         r_tail, c_tail = "", ""
                     r_flush, c_flush = parser.flush()
-                    r_delta = r_tail + r_flush
-                    c_delta = c_tail + c_flush
-                    if r_delta or c_delta:
-                        delta_obj = {}
-                        if r_delta:
-                            delta_obj["reasoning_content"] = r_delta
-                        if c_delta:
-                            delta_obj["content"] = c_delta
-                        chunk = {
-                            "id": req_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": req.model,
-                            "choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}],
-                        }
-                        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                    c_out1, tool_delta1 = feed_content(c_tail)
+                    c_out2, tool_delta2 = feed_content(c_flush)
+                    c_out3 = tool_parser.flush()
+                    if tool_calls and finish_reason != "error":
+                        finish_reason = "tool_calls"
+                    chunk_str = emit_delta(
+                        reasoning_delta=r_tail + r_flush,
+                        content_delta=c_out1 + c_out2 + c_out3,
+                        tool_delta=tool_delta1 + tool_delta2,
+                    )
+                    if chunk_str:
+                        yield chunk_str
 
                     # 结束包
-                    final_chunk = {
-                        "id": req_id,
-                        "object": "chat.completion.chunk",
-                        "created": created_ts,
-                        "model": req.model,
-                        "choices": [
-                            {"index": 0, "delta": {}, "finish_reason": finish_reason}
-                        ],
-                    }
-                    yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
+                    yield sse_chunk({}, finish=finish_reason)
                     include_usage = bool((req.stream_options or {}).get("include_usage"))
                     if include_usage:
                         usage_chunk = {
@@ -407,6 +499,7 @@ def create_app(engine: Engine) -> FastAPI:
                         attrs={
                             "stream": True,
                             "finish_reason": finish_reason,
+                            "tool_calls": len(tool_calls),
                             "ttft_ms": round(ttft * 1000.0, 2) if ttft is not None else None,
                         },
                     )
@@ -426,6 +519,9 @@ def create_app(engine: Engine) -> FastAPI:
         output_tokens: list[int] = []
         finish_reason = "stop"
         err_msg: str | None = None
+        tool_calls: list[dict[str, Any]] = []
+        content_text = ""
+        reasoning_text = ""
         try:
             while True:
                 token_id, reason = await queue.get()
@@ -434,6 +530,15 @@ def create_app(engine: Engine) -> FastAPI:
                 if reason is not None:
                     finish_reason = reason
                     break
+            final_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
+            reasoning_text, answer_text = (
+                split_think_tags(final_text)
+                if expect_think_tag
+                else ("", final_text)
+            )
+            content_text, tool_calls = parse_tool_calls(answer_text)
+            if tool_calls and finish_reason != "error":
+                finish_reason = "tool_calls"
         except asyncio.CancelledError:
             err_msg = "Client cancelled"
             async_engine.abort_request(req_id)
@@ -461,22 +566,19 @@ def create_app(engine: Engine) -> FastAPI:
                 attrs={
                     "stream": False,
                     "finish_reason": finish_reason,
+                    "tool_calls": len(tool_calls),
                     "ttft_ms": round(ttft * 1000.0, 2) if ttft is not None else None,
                 },
             )
 
-        final_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
-        reasoning_text, answer_text = (
-            split_think_tags(final_text)
-            if expect_think_tag
-            else ("", final_text)
-        )
         msg: dict[str, Any] = {
             "role": "assistant",
-            "content": answer_text,
+            "content": content_text,
         }
         if reasoning_text:
             msg["reasoning_content"] = reasoning_text
+        if tool_calls:
+            msg["tool_calls"] = tool_calls
         resp_data = {
             "id": req_id,
             "object": "chat.completion",
