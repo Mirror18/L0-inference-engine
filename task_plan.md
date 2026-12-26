@@ -1,8 +1,9 @@
 # L0 推理引擎 · 执行计划
 
 > 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
-> 状态：P6 完成，41 项测试全绿；benchmark 吞吐 3.16×（101.18 vs 32.05 tok/s）；
-> 思考协议（reasoning_content 拆分 / enable_thinking 开关）、上下文边界（12288）与 400 钳位已修复并接入 Pi。
+> 状态：**P7 完成**，56 项测试全绿；benchmark 吞吐 3.16×（101.18 vs 32.05 tok/s）；
+> 思考协议（reasoning_content 拆分 / enable_thinking 开关）、上下文边界（12288）与 400 钳位已修复并接入 Pi；
+> P7 为 L2 补齐 OpenAI 原生工具调用（`tools` / `tool_choice` / `tool_calls`，流式 + 非流式）。
 
 ## 架构选型
 
@@ -41,7 +42,8 @@ L0-inference-engine/
 ├── api/
 │   ├── app.py               # FastAPI /healthz /v1/models /v1/chat/completions
 │   ├── trace.py             # $AICODING_TRACE_DIR JSONL + X-Trace-Id
-│   └── thinking.py          # 思考协议拆分 / enable_thinking
+│   ├── thinking.py          # 思考协议拆分 / enable_thinking
+│   └── tool_calls.py        # P7：<tool_call> 解析（流式/非流式）+ tool_calls 生成
 ├── docs/
 │   ├── design.md            # 分页 KV、调度、Triton kernel 设计（中文）
 │   └── pi-models.json.example
@@ -62,6 +64,7 @@ L0-inference-engine/
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | ✅ 28 项测试全绿；chunked prefill 等价；4 并发吞吐 2.25×（>1.5×） |
 | P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | ✅ 33 项测试全绿；curl 流式/非流式正常；Pi 选中 `local-engine` 对话成功；Trace 规范落地 |
 | P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；思考协议与上下文边界修复；分阶段 git commit | ✅ 41 项测试全绿；吞吐 3.16×；TTFT/显存同表；Pi thinking off/medium/high 实测通过；`git status` 干净 |
+| P7 | 为 L2 按需补齐 OpenAI 原生工具调用 | `api/tool_calls.py`（流式/非流式 `<tool_call>` 解析）；`api/app.py` 支持 `tools` / `tool_choice`、assistant `tool_calls` 与 `role=tool` 消息模板渲染、流式 `delta.tool_calls` 与 `finish_reason=tool_calls`；`tests/test_tool_calls.py`；文档同步 | ✅ 56 项测试全绿（新增 15 项 FakeEngine + 真实 tokenizer，无 GPU 依赖）；真实 Qwen3-0.6B 非流式/流式工具调用与 tool 结果回填实测通过；经 L1 网关透传实测通过 |
 
 ## 风险与对策
 
@@ -69,6 +72,9 @@ L0-inference-engine/
 2. **显存 8G 且已被 Xwayland 占 ~2.5G**：0.6B bf16 权重 ~1.2G，KV 预算按剩余显存动态设定，避免 OOM。
 3. **SDPA gather 开销**：MVP 接受，benchmark 中如实记录，作为后续写 Triton attention kernel 的动机。
 4. **父仓库已跟踪 `BOUNDARY.md`**：子 git 接管后父仓库不再重复提交 L0 目录内容，保持父仓库 clean。
+5. **按需补齐（P7 工具调用）**：最小 MVP 原不含 tools；L2 需要原生 `tool_calls`，在 L0 API/模板层补齐，
+   不动模型/引擎/调度。`tool_choice="required"` 不做解码期强制（不引入 grammar 约束解码依赖）；
+   非法/截断的 `<tool_call>` 输出按正文回退，不产生假调用；后续严格强制可在解码层追加约束解码。
 
 ## 执行命令速查
 

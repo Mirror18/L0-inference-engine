@@ -59,6 +59,7 @@
 | P4 | `engine/*`、`tests/test_scheduler.py` | chunked prefill 等价；4 并发吞吐 > 串行 1.5× |
 | P5 | `api/*`、`docs/pi-models.json.example` | curl 流式 + 非流式；Pi `local-engine` 对话成功 |
 | P6 | `benchmark/report.md`、`docs/design.md` | 吞吐/TTFT/显存同表对比 HF 基线 |
+| P7 | `api/tool_calls.py`、`tests/test_tool_calls.py` | 56 项测试全绿；FakeEngine + 真实 tokenizer 覆盖非流式/流式 `tool_calls`、工具历史回填、`tool_choice`、非法 JSON 回退；真实 Qwen3-0.6B 实测返回 `tool_calls` 并在回填 `role="tool"` 结果后给出答案；经 L1 网关透传实测通过 |
 
 ## 6. 工作区初始化检查单
 

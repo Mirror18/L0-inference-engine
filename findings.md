@@ -175,3 +175,38 @@
   - HF：3.9941 s，32.05 tok/s，TTFT 886–1066 ms，峰值显存 1156.86 MiB；
   - **加速 3.16×**（验收 >1.5×）；3 次原始耗时 L0 1.28/1.27/1.21 s，HF 3.67/4.20/3.99 s。
 - **测试套件**：41 项 pytest 全绿（新增 `test_max_tokens_clamped_to_context`）。
+
+## 9. P7 工具调用（为 L2 补齐，2026-12-26）
+
+- **背景（P0 时点实测）**：L2 规划时发现 L0 的 `ChatMessage` 只有 `role`/`content`，
+  `ChatCompletionRequest` 无 `tools` 字段，`/v1/chat/completions` 忽略 `tools`、不产生 `tool_calls`。
+  按「每层最小 MVP、下层需要时补齐」原则在 L0 API/模板层补齐（不动模型/引擎/调度）。
+- **模板事实**：`models/Qwen3-0.6B/tokenizer_config.json` 的 `chat_template`（4,168 字符）原生支持：
+  - `tools` 变量 → 渲染 `# Tools` + `<tools>` JSON 列表 + `<tool_call></tool_call>` 输出格式说明；
+  - `message.tool_calls`（`function{name, arguments}`）→ 渲染 `<tool_call>{"name": ..., "arguments": ...}</tool_call>`；
+  - `role="tool"` → 渲染 `<|im_start|>user\n<tool_response>...</tool_response><|im_end|>`。
+  - 实测：`TokenizerWrapper.apply_chat_template(msgs, tools=[...], enable_thinking=False)` 输出含 `# Tools`、
+    `"name": "add"`、`<tool_call>`、`<tool_response>`（对应单测 `test_template_renders_tools_and_tool_history`）。
+- **实现**：新增 `api/tool_calls.py`（`ToolCallStreamParser` / `parse_tool_calls` / `to_stream_deltas`）；
+  `api/app.py` 新增 `tools` / `tool_choice` 字段，`ChatMessage` 新增 `tool_calls` / `tool_call_id` / `name` /
+  `reasoning_content`，`normalize_messages` 保留工具字段，`resolve_tools` 处理 `tool_choice`：
+  `none` 不渲染、function 对象按名称过滤、`auto`/`required` 渲染全部（`required` 不做解码期强制）；
+  非流式/流式都先经 `ThinkTagParser` 拆思考，再解析正文 `<tool_call>` 块；Trace `attrs` 增加 `tool_calls` 计数。
+- **真实模型实测（重启后 L0 `cli.py serve --port 8000`，Qwen3-0.6B，`temperature=0`）**：
+  - 非流式带 `tools`（`add` 工具，`messages=[system, user: "Use the add tool to compute 12 + 7."]`，
+    `max_tokens=256`，`chat_template_kwargs.enable_thinking=false`）：HTTP 200，`finish_reason="tool_calls"`，
+    `message.content=""`，`tool_calls=[{"id":"call_...","type":"function","function":
+    {"name":"add","arguments":"{\"a\": 12, \"b\": 7}"}}]`，usage `prompt_tokens=187 / completion_tokens=26`。
+  - 回填工具结果：追加 assistant `tool_calls` + `role="tool"`（`content="19"`）后，`finish_reason="stop"`，
+    `content="The result of adding 12 and 7 is 19."`，usage `228 / 16 / 244`。
+  - 流式带 `tools`（`stream=true`、`stream_options.include_usage=true`）：4 个 chunk + `[DONE]`，
+    `delta.tool_calls=[{index:0, id:"call_...", type:"function", function:{name:"add", arguments:"{\"a\": 12, \"b\": 7}"}}]`，
+    结束包 `finish_reason="tool_calls"`，usage chunk `prompt 187 / completion 26`。
+  - 开启思考（默认 `enable_thinking`，`max_tokens=512`）：`reasoning_content` 391 字符 + 同一 `tool_calls`，
+    `finish_reason="tool_calls"`，usage `183 / 126 / 309`。
+  - 经 L1 网关（`:8100`，后端 `l0-local`）非流式与流式均透传成功：
+    `finish_reason="tool_calls"`、`tool_calls` 同名同参数；L1 Trace 记录 `backend="l0-local"`（`trace_id=tr_l1_tools_*`）。
+    （测试用 L1 Key 已吊销。）
+- **测试套件**：`56 passed, 6 warnings in 28.08s`（原 41 + 新增 `tests/test_tool_calls.py` 15 项，
+  FakeEngine + 真实 tokenizer，无 GPU 依赖；覆盖非流式/流式 tool_calls、多调用、工具历史回填、
+  `tool_choice` 的 none/function 过滤、非法 JSON 与截断块回退正文、模板渲染与 Trace attrs）。

@@ -1,7 +1,8 @@
 # L0 推理引擎
 
 > 从零实现的最小 LLM 推理引擎（不依赖 vLLM / llama.cpp / Ollama 做推理），
-> 在 RTX 4060 8G 上加载 Qwen3-0.6B，对外提供 OpenAI 兼容 `/v1/chat/completions`（流式/非流式）。
+> 在 RTX 4060 8G 上加载 Qwen3-0.6B，对外提供 OpenAI 兼容 `/v1/chat/completions`
+> （流式/非流式 + 原生 `tools` / `tool_calls` 工具调用）。
 > 范围与验收见 [`BOUNDARY.md`](BOUNDARY.md)。
 
 ## 快速开始
@@ -10,7 +11,7 @@
 cd /home/mirror/projects/dev/aicoding/L0-inference-engine
 .venv/bin/python cli.py check        # 检查依赖与模型文件
 .venv/bin/python cli.py serve --host 127.0.0.1 --port 8000 --model models/Qwen3-0.6B
-.venv/bin/python -m pytest -q        # 41 项测试
+.venv/bin/python -m pytest -q        # 56 项测试
 ```
 
 模型需先下载到 `models/Qwen3-0.6B`（目录被 `.gitignore` 忽略）；依赖见 `requirements.txt`。
@@ -26,7 +27,7 @@ L0-inference-engine/
 ├── model/               # 权重加载、Qwen3 前向、tokenizer 与采样
 ├── cache/               # 分页 KV block manager、Triton 写入 kernel、批量 KV 适配
 ├── engine/              # continuous batching + chunked prefill 调度器、推理状态机
-├── api/                 # FastAPI 服务、Trace 日志、思考协议解析
+├── api/                 # FastAPI 服务、Trace 日志、思考协议与工具调用解析
 ├── tests/               # pytest 测试（按模块对应）
 ├── benchmark/           # 吞吐 / TTFT / 显存基准，对比 HuggingFace 基线
 └── docs/                # 设计文档、测试/规范/计划文档索引、Pi 配置示例

@@ -7,3 +7,4 @@
 - [x] P4 continuous batching / chunked prefill / 采样（28 项测试全绿，4 并发吞吐 2.25×）
 - [x] P5 OpenAI API + Trace + Pi 接入（33 项测试全绿，Pi local-engine 对话成功，Trace 规范落地）
 - [x] P6 benchmark、文档、提交（41 项测试全绿，吞吐 3.16×，思考协议 / 上下文 12288 / 400 钳位 / 流式乱码修复）
+- [x] P7 为 L2 补齐 OpenAI 原生工具调用（tools/tool_choice/tool_calls，流式+非流式；56 项测试全绿；真实 Qwen3-0.6B 与经 L1 网关实测通过）

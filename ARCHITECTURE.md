@@ -45,7 +45,8 @@ config.py              只读配置（共享层，无上游依赖）            
 | 引擎 | `engine/engine.py` | `Engine.step()`：forward → 写 KV → 采样 → 状态更新 | ✅ P4 |
 | Trace | `api/trace.py` | `emit(event)` 追加 JSONL 到 `$AICODING_TRACE_DIR` | ✅ P5 |
 | 思考协议 | `api/thinking.py` | `ThinkTagParser`（流式 ` thinking...` 拆分）、`split_think_tags`、`strip_think_tags_in_messages` | ✅ P6 |
-| API | `api/app.py` | `GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`（流式/非流式）、`run_server` | ✅ P5 |
+| 工具调用协议 | `api/tool_calls.py` | `ToolCallStreamParser`（流式 `<tool_call>` 解析）、`parse_tool_calls`（非流式）、`to_stream_deltas`、`make_tool_call` | ✅ P7 |
+| API | `api/app.py` | `GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`（流式/非流式，支持 OpenAI `tools` / `tool_choice` / `tool_calls`）、`run_server` | ✅ P5·P7 |
 
 ## 3. 张量与数值约定
 
@@ -86,7 +87,7 @@ L0-inference-engine/
 ├── model/               # ✅ P2：loader.py / qwen3.py / tokenizer.py
 ├── cache/               # ✅ P3-P4：block_manager.py / kv_write.py / paged_cache.py / batch_cache.py
 ├── engine/              # ✅ P4：scheduler.py / engine.py
-├── api/                 # ✅ P5-P6：app.py / trace.py / thinking.py
+├── api/                 # ✅ P5-P7：app.py / trace.py / thinking.py / tool_calls.py
 ├── tests/               # pytest 测试，test_<模块>.py
 ├── docs/                # 中文设计文档与配置示例
 │   ├── README.md        # 文档索引
@@ -101,3 +102,9 @@ L0-inference-engine/
   启动 `python cli.py serve --host 127.0.0.1 --port 8000 --model <path>`。
 - 事件写入 `$AICODING_TRACE_DIR`（默认 `./traces/`），字段与 `X-Trace-Id` 传递遵守父仓库 `docs/integration.md`。
 - 被 L1 以 `base_url=http://127.0.0.1:8000/v1` 作为 OpenAI 兼容后端接入。
+- `POST /v1/chat/completions` 支持 OpenAI 原生工具调用（P7，L2 需要时补齐）：
+  请求字段 `tools` / `tool_choice`；消息支持 assistant `tool_calls` 与 `role="tool"`（`tool_call_id` / `name`）；
+  响应返回 `tool_calls`（流式 `delta.tool_calls`，带 `index`/`id`/`type`/`function`），有工具调用时
+  `finish_reason="tool_calls"`。`tool_choice`：`none` 不渲染工具；对象 `{type:"function", function:{name}}`
+  过滤为指定工具；`auto` / `required` 渲染全部工具（`required` 不做解码期强制，MVP 取舍见 `docs/design.md` §7）。
+- L0 只按 Qwen3 chat template 渲染工具定义并返回 `tool_calls`，**不执行工具**；工具执行与 `role="tool"` 结果回填由 L2 负责。
