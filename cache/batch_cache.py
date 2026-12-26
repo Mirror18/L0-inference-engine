@@ -4,13 +4,13 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from l0.cache.block_manager import BlockManager
-from l0.cache.kv_write import store_kv_cache
-from l0.config import ModelConfig, SchedulerConfig
+from cache.block_manager import BlockManager
+from cache.kv_write import store_kv_cache
+from config import ModelConfig, SchedulerConfig
 
 
 class BatchPagedKVCache:
-    """批处理分页 KV Cache，满足 l0.model.qwen3.KVCacheProtocol 接口。
+    """批处理分页 KV Cache，满足 model.qwen3.KVCacheProtocol 接口。
 
     与单序列 PagedKVCache 的区别：
     1. 接受一批序列片段（每个序列可能是 chunked prefill 的一段，或 1 个 decode token）；

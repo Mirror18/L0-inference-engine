@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from l0.config import SchedulerConfig
+from config import SchedulerConfig
 
 if TYPE_CHECKING:
-    from l0.cache.block_manager import BlockManager
+    from cache.block_manager import BlockManager
 
 
 @dataclass(frozen=True)

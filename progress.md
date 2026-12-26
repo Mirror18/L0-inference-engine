@@ -1,7 +1,7 @@
 # 进度记录
 
 - [x] P0 子 git 初始化（`a33679a`）、环境勘察、执行计划落盘（`task_plan.md` / `findings.md`）
-- [x] P1 依赖与 Qwen3-0.6B 下载（`.venv`、`requirements.txt`、`python -m l0 check` 通过）
+- [x] P1 依赖与 Qwen3-0.6B 下载（`.venv`、`requirements.txt`、`python cli.py check` 通过）
 - [x] P2 Qwen3 前向实现与 HF 对齐（8 项测试全绿，logits 误差 0.0，自回归逐 token 一致）
 - [x] P3 分页 KV Cache + Triton 写入 kernel（14 项测试全绿，Triton 逐位一致，端到端 logits 误差 0.0）
 - [x] P4 continuous batching / chunked prefill / 采样（28 项测试全绿，4 并发吞吐 2.25×）

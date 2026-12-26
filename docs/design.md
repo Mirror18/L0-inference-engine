@@ -73,7 +73,7 @@ $$\text{Total KV Cache VRAM} = 768 \times 1.792 \text{ MiB} \approx 1376 \text{ 
 - 对非连续显存的散射写入会造成显存带宽浪费；
 - 难以高效支持带 padding 的分块预填充（chunked prefill）。
 
-自写 Triton Kernel（`l0.cache.kv_write.store_kv_cache`）实现了端到端零多余拷贝的高性能散射写入。
+自写 Triton Kernel（`cache.kv_write.store_kv_cache`）实现了端到端零多余拷贝的高性能散射写入。
 
 ### 3.2 线程网格与内存分块设计
 
@@ -119,11 +119,11 @@ Head Dim (D = 128)      ──▶ BLOCK_D 向量化读写 (一维连续 Load / S
 
 ## 5. 调度与 Chunked Prefill（P4 落地，P6 文档补齐）
 
-引擎采用**单进程步进式循环**（`l0/engine/engine.py:Engine.step`），每步依次完成
+引擎采用**单进程步进式循环**（`engine/engine.py:Engine.step`），每步依次完成
 `scheduler.schedule()` → 拼接 `input_ids`/`position_ids` → `BatchPagedKVCache.prepare_step`
 → 一次 `Qwen3ForCausalLM.forward` → 分请求采样 → `scheduler.apply_step` → 终止检查与块回收。
 
-调度器（`l0/engine/scheduler.py`）每步的优先级与预算约束：
+调度器（`engine/scheduler.py`）每步的优先级与预算约束：
 
 1. **未完成 prefill 的请求优先**：保持在 `waiting` 队首，按 FIFO 用剩余的
    `max_num_batched_tokens` 做 chunked prefill 直到 prefill 完成。分片跨步时
@@ -152,7 +152,7 @@ chunked prefill 把一次大 prefill 拆到多个调度步里与 decode 交错�
   模型直接生成正文；
 - 未传或 `enable_thinking=True` 时模型生成 `<think>...` `</think>`，需在协议层与正文分离。
 
-L0 API 层（`l0/api/thinking.py`）用状态机 `ThinkTagParser` 做流式解析，把模型输出拆成
+L0 API 层（`api/thinking.py`）用状态机 `ThinkTagParser` 做流式解析，把模型输出拆成
 两路：`reasoning_content`（思考）与 `content`（正文）。标签允许跨 token 边界，
 流结束时未闭合标签的剩余部分归入 `reasoning_content`。
 请求字段 `chat_template_kwargs.enable_thinking`、`enable_thinking`、`reasoning_effort`
@@ -164,7 +164,7 @@ L0 API 层（`l0/api/thinking.py`）用状态机 `ThinkTagParser` 做流式解�
 因此对外声明的有效上下文必须取二者较小值 **12288**：
 
 - `SchedulerConfig.max_model_len = 12288`；
-- `l0/api/app.py` 仅在 prompt 本身超过 `max_model_len` 时返回 400；
+- `api/app.py` 仅在 prompt 本身超过 `max_model_len` 时返回 400；
   `prompt + max_tokens` 超出剩余上下文时**自动钳位 max_tokens**（不再拒绝整个请求）；
 - Pi 的 `models.json` 必须配 `contextWindow: 12288`，与引擎一致。
 

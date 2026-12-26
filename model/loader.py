@@ -7,8 +7,8 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from l0.config import ModelConfig
-from l0.model.qwen3 import Qwen3ForCausalLM
+from config import ModelConfig
+from model.qwen3 import Qwen3ForCausalLM
 
 
 def load_model(

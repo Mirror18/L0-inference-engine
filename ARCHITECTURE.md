@@ -6,44 +6,46 @@
 ## 1. 分层与依赖方向
 
 ```
-l0/__main__.py            CLI 入口（serve / check）
+cli.py            CLI 入口（serve / check）
         │
         ▼
-l0/api/                   HTTP 协议层 + Trace                    [P5]
+api/                   HTTP 协议层 + Trace                    [P5]
         │
         ▼
-l0/engine/                调度器 + 推理状态机                     [P4]
-        ├──────────────▶ l0/model/     Qwen3 前向 / 加载 / 分词 / 采样  [P2 ✅]
-        └──────────────▶ l0/cache/     分页 KV + Triton 写入          [P3]
+engine/                调度器 + 推理状态机                     [P4]
+        ├──────────────▶ model/     Qwen3 前向 / 加载 / 分词 / 采样  [P2 ✅]
+        └──────────────▶ cache/     分页 KV + Triton 写入          [P3]
         │
         ▼
-l0/config.py              只读配置（共享层，无上游依赖）            [P1 ✅]
+config.py              只读配置（共享层，无上游依赖）            [P1 ✅]
 ```
 
 **依赖只能向下，禁止反向和跨层：**
 - `api` 只调 `engine`，不直接碰 `model` / `cache` / torch 前向。
 - `engine` 调 `model` 和 `cache`，不碰 HTTP。
-- `model` **不依赖** `cache`：通过 `l0.model.qwen3.KVCacheProtocol` 反转依赖，
+- `model` **不依赖** `cache`：通过 `model.qwen3.KVCacheProtocol` 反转依赖，
   任何满足 `update(k, v, layer_idx) -> (K, V)` 的对象都可注入。
 - `cache` 不依赖 `model`：只接受 `[B, H, S, D]` 张量。
-- `config` 不 import 任何 `l0.*` 模块。
+- `config` 不 import 任何其它源码模块。
 
 ## 2. 模块职责与公开接口
 
 | 模块 | 文件 | 公开接口 | 状态 |
 |---|---|---|---|
-| 配置 | `l0/config.py` | `ModelConfig.from_dir` / `SchedulerConfig.from_env` / `ServerConfig` | ✅ P1 |
-| 入口 | `l0/__main__.py` | `main()` → `check` / `serve` | ✅ P1（`serve` 待 P5） |
-| 权重加载 | `l0/model/loader.py` | `load_model(model_dir, device, dtype) -> Qwen3ForCausalLM` | ✅ P2 |
-| 模型 | `l0/model/qwen3.py` | `Qwen3ForCausalLM.forward(input_ids, position_ids?, kv_cache?, is_causal?) -> logits`；`KVCacheProtocol`；`SimpleKVCache` | ✅ P2 |
-| 分词/模板/采样 | `l0/model/tokenizer.py` | `TokenizerWrapper.from_dir` / `apply_chat_template` / `encode` / `decode`；`sample_token(logits, temperature, top_p, top_k)` | ✅ P2 |
-| 块管理 | `l0/cache/block_manager.py` | `BlockManager`：物理块池、block table、slot mapping、引用计数回收 | P3 |
-| KV 写入 kernel | `l0/cache/kv_write.py` | Triton `store_kv_cache(k, v, slot_mapping, k_cache, v_cache)` | P3 |
-| 调度 | `l0/engine/scheduler.py` | `Request` 状态机、`Scheduler` 输出每步 `BatchSpec` | P4 |
-| 引擎 | `l0/engine/engine.py` | `Engine.step()`：forward → 写 KV → 采样 → 状态更新 | P4 |
-| Trace | `l0/api/trace.py` | `emit(event)` 追加 JSONL 到 `$AICODING_TRACE_DIR` | P5 |
-| 思考协议 | `l0/api/thinking.py` | `ThinkTagParser`（流式 ` thinking...` 拆分）、`split_think_tags`、`strip_think_tags_in_messages` | ✅ P6 |
-| API | `l0/api/app.py` | `GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`（流式/非流式）、`run_server` | ✅ P5 |
+| 配置 | `config.py` | `ModelConfig.from_dir` / `SchedulerConfig.from_env` / `ServerConfig` | ✅ P1 |
+| 入口 | `cli.py` | `main()` → `check` / `serve` | ✅ P1（`serve` ✅ P5） |
+| 权重加载 | `model/loader.py` | `load_model(model_dir, device, dtype) -> Qwen3ForCausalLM` | ✅ P2 |
+| 模型 | `model/qwen3.py` | `Qwen3ForCausalLM.forward(input_ids, position_ids?, kv_cache?, is_causal?) -> logits`；`KVCacheProtocol`；`SimpleKVCache` | ✅ P2 |
+| 分词/模板/采样 | `model/tokenizer.py` | `TokenizerWrapper.from_dir` / `apply_chat_template` / `encode` / `decode`；`sample_token(logits, temperature, top_p, top_k)` | ✅ P2 |
+| 块管理 | `cache/block_manager.py` | `BlockManager`：物理块池、block table、slot mapping、引用计数回收 | ✅ P3 |
+| 分页 KV（单序列） | `cache/paged_cache.py` | `PagedKVCache`：单序列分页 gather / 写入 / SDPA | ✅ P3 |
+| 分页 KV（批量） | `cache/batch_cache.py` | `BatchPagedKVCache`：continuous batching / chunked prefill 批量适配，4D mask 一次批量 SDPA | ✅ P4 |
+| KV 写入 kernel | `cache/kv_write.py` | Triton `store_kv_cache(k, v, slot_mapping, k_cache, v_cache)` | ✅ P3 |
+| 调度 | `engine/scheduler.py` | `Request` 状态机、`Scheduler` 输出每步 `BatchSpec` | ✅ P4 |
+| 引擎 | `engine/engine.py` | `Engine.step()`：forward → 写 KV → 采样 → 状态更新 | ✅ P4 |
+| Trace | `api/trace.py` | `emit(event)` 追加 JSONL 到 `$AICODING_TRACE_DIR` | ✅ P5 |
+| 思考协议 | `api/thinking.py` | `ThinkTagParser`（流式 ` thinking...` 拆分）、`split_think_tags`、`strip_think_tags_in_messages` | ✅ P6 |
+| API | `api/app.py` | `GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`（流式/非流式）、`run_server` | ✅ P5 |
 
 ## 3. 张量与数值约定
 
@@ -58,10 +60,10 @@ l0/config.py              只读配置（共享层，无上游依赖）         
 ## 4. 禁止黑盒（硬约束）
 
 1. **不引入现成推理框架**：vLLM / llama.cpp / Ollama 一律不出现。
-2. **`transformers` 只允许出现在 `tests/` 和 `benchmark/`**；`l0/` 下任何文件 import 它即视为违规。
+2. **`transformers` 只允许出现在 `tests/` 和 `benchmark/`**；源码目录（`api` / `cache` / `engine` / `model` / `config.py` / `cli.py`）下任何文件 import 它即视为违规。
 3. **不用 flash_attn**（环境无 nvcc）：attention 用 PyTorch SDPA，自写 Triton kernel 只做 KV cache 写入。
 4. **每个新模块必须配一个可单跑的断言测试**：形状、数值逐元素对比或状态守恒，不接受"跑起来没报错"。
-5. **不硬编码**模型路径、端口、显存配置：走 `l0/config.py` / 环境变量 / CLI 参数。
+5. **不硬编码**模型路径、端口、显存配置：走 `config.py` / 环境变量 / CLI 参数。
 6. **不写空壳函数**：未实现的阶段只用 `__init__.py` 占位并注明阶段，不创建会被误调用的假实现。
 7. **实测数字入档**：每阶段把可复现的测量值写入 `findings.md`，不写"大概/应该/可能"。
 
@@ -79,14 +81,12 @@ L0-inference-engine/
 ├── pytest.ini           # pythonpath = .
 ├── .gitignore           # 忽略 .venv / models / 缓存
 ├── benchmark/           # P6：run.py + report.md + results.json（gitignored）
-├── l0/                  # 引擎源码（Python 包）
-│   ├── __init__.py
-│   ├── __main__.py
-│   ├── config.py
-│   ├── model/           # ✅ P2
-│   ├── cache/           # P3
-│   ├── engine/          # P4
-│   └── api/             # P5
+├── cli.py               # 入口（serve / check）
+├── config.py            # 只读配置（环境变量 / CLI）
+├── model/               # ✅ P2：loader.py / qwen3.py / tokenizer.py
+├── cache/               # ✅ P3-P4：block_manager.py / kv_write.py / paged_cache.py / batch_cache.py
+├── engine/              # ✅ P4：scheduler.py / engine.py
+├── api/                 # ✅ P5-P6：app.py / trace.py / thinking.py
 ├── tests/               # pytest 测试，test_<模块>.py
 ├── docs/                # 中文设计文档与配置示例
 │   ├── README.md        # 文档索引
@@ -98,6 +98,6 @@ L0-inference-engine/
 ## 6. 与外层契约的关系
 
 - 端口 `8000`；`GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`；
-  启动 `python -m l0 serve --host 127.0.0.1 --port 8000 --model <path>`。
+  启动 `python cli.py serve --host 127.0.0.1 --port 8000 --model <path>`。
 - 事件写入 `$AICODING_TRACE_DIR`（默认 `./traces/`），字段与 `X-Trace-Id` 传递遵守父仓库 `docs/integration.md`。
 - 被 L1 以 `base_url=http://127.0.0.1:8000/v1` 作为 OpenAI 兼容后端接入。

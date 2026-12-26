@@ -6,13 +6,13 @@ import time
 import pytest
 import torch
 
-from l0.cache.batch_cache import BatchPagedKVCache
-from l0.cache.block_manager import BlockManager
-from l0.config import SchedulerConfig
-from l0.engine.engine import Engine
-from l0.engine.scheduler import Request, SamplingParams, Scheduler
-from l0.model.loader import load_model
-from l0.model.tokenizer import TokenizerWrapper, sample_token
+from cache.batch_cache import BatchPagedKVCache
+from cache.block_manager import BlockManager
+from config import SchedulerConfig
+from engine.engine import Engine
+from engine.scheduler import Request, SamplingParams, Scheduler
+from model.loader import load_model
+from model.tokenizer import TokenizerWrapper, sample_token
 
 
 @pytest.fixture(scope="module")

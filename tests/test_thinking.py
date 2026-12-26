@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from l0.api.thinking import ThinkTagParser, split_think_tags
+from api.thinking import ThinkTagParser, split_think_tags
 
 
 def test_split_think_tags_complete() -> None:

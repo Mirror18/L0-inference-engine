@@ -20,11 +20,11 @@ _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from l0.config import SchedulerConfig
-from l0.engine.engine import Engine
-from l0.engine.scheduler import SamplingParams
-from l0.model.loader import load_model
-from l0.model.tokenizer import TokenizerWrapper
+from config import SchedulerConfig
+from engine.engine import Engine
+from engine.scheduler import SamplingParams
+from model.loader import load_model
+from model.tokenizer import TokenizerWrapper
 
 
 @dataclass

@@ -5,12 +5,12 @@ import random
 import pytest
 import torch
 
-from l0.cache.block_manager import BlockManager
-from l0.cache.kv_write import store_kv_cache, store_kv_cache_torch
-from l0.cache.paged_cache import PagedKVCache
-from l0.config import ModelConfig, SchedulerConfig
-from l0.model.loader import load_model
-from l0.model.qwen3 import SimpleKVCache
+from cache.block_manager import BlockManager
+from cache.kv_write import store_kv_cache, store_kv_cache_torch
+from cache.paged_cache import PagedKVCache
+from config import ModelConfig, SchedulerConfig
+from model.loader import load_model
+from model.qwen3 import SimpleKVCache
 
 
 def test_block_manager_initial_state() -> None:

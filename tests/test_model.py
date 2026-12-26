@@ -5,7 +5,7 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from l0.model import SimpleKVCache, TokenizerWrapper, load_model, sample_token
+from model import SimpleKVCache, TokenizerWrapper, load_model, sample_token
 
 MODEL_DIR = "models/Qwen3-0.6B"
 

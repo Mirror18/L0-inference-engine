@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import torch
 
-from l0.cache.block_manager import BlockManager
-from l0.cache.kv_write import store_kv_cache
-from l0.config import ModelConfig, SchedulerConfig
+from cache.block_manager import BlockManager
+from cache.kv_write import store_kv_cache
+from config import ModelConfig, SchedulerConfig
 
 
 class PagedKVCache:
-    """分页 KV Cache 实现，满足 l0.model.qwen3.KVCacheProtocol 接口。
+    """分页 KV Cache 实现，满足 model.qwen3.KVCacheProtocol 接口。
 
     负责：
     1. 在 GPU 上按 layer 持有物理块池张量；

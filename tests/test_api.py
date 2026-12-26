@@ -9,11 +9,11 @@ import httpx
 import pytest
 import torch
 
-from l0.api.app import create_app
-from l0.config import SchedulerConfig
-from l0.engine.engine import Engine
-from l0.model.loader import load_model
-from l0.model.tokenizer import TokenizerWrapper
+from api.app import create_app
+from config import SchedulerConfig
+from engine.engine import Engine
+from model.loader import load_model
+from model.tokenizer import TokenizerWrapper
 
 
 @pytest.fixture(scope="module")

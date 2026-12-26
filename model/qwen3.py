@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from l0.config import ModelConfig
+from config import ModelConfig
 
 
 class RMSNorm(nn.Module):

@@ -1,4 +1,4 @@
-"""L0 推理引擎包入口：python -m l0 serve / check。"""
+"""L0 推理引擎入口：python cli.py serve / check。"""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     from safetensors import safe_open
     from tokenizers import Tokenizer
 
-    from l0.config import ModelConfig
+    from config import ModelConfig
 
     model_dir = Path(args.model)
     cfg = ModelConfig.from_dir(model_dir)
@@ -45,7 +45,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m l0")
+    parser = argparse.ArgumentParser(prog="python cli.py")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_check = sub.add_parser("check", help="检查依赖与模型文件")
@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _serve(args: argparse.Namespace) -> int:
-    from l0.api.app import run_server
+    from api.app import run_server
     run_server(host=args.host, port=args.port, model_dir=args.model)
     return 0
 

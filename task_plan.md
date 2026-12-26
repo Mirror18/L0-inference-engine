@@ -24,23 +24,24 @@
 L0-inference-engine/
 ├── BOUNDARY.md
 ├── task_plan.md  findings.md  progress.md
-├── l0/
-│   ├── __main__.py          # python -m l0 serve
-│   ├── config.py            # 模型/调度/服务配置（环境变量）
-│   ├── model/
-│   │   ├── loader.py        # safetensors 权重加载 + 权重名映射
-│   │   ├── qwen3.py         # RMSNorm/RoPE/QK-Norm/Attention/MLP/ForCausalLM
-│   │   └── tokenizer.py     # tokenizers BPE + chat template + 采样器
-│   ├── cache/
-│   │   ├── block_manager.py # 分页池、block table、refcount、free list
-│   │   └── kv_write.py      # Triton KV 写入 kernel
-│   ├── engine/
-│   │   ├── scheduler.py     # continuous batching + chunked prefill
-│   │   └── engine.py        # 单步 forward + 采样 + 请求状态机
-│   ├── api/
-│   │   ├── app.py           # FastAPI /healthz /v1/models /v1/chat/completions
-│   │   └── trace.py         # $AICODING_TRACE_DIR JSONL + X-Trace-Id
-│   └── cli.py               # serve / check 子命令
+├── cli.py                   # python cli.py serve / check
+├── config.py                # 模型/调度/服务配置（环境变量）
+├── model/
+│   ├── loader.py            # safetensors 权重加载 + 权重名映射
+│   ├── qwen3.py             # RMSNorm/RoPE/QK-Norm/Attention/MLP/ForCausalLM
+│   └── tokenizer.py         # tokenizers BPE + chat template + 采样器
+├── cache/
+│   ├── block_manager.py     # 分页池、block table、refcount、free list
+│   ├── kv_write.py          # Triton KV 写入 kernel
+│   ├── paged_cache.py       # 单序列分页 KV
+│   └── batch_cache.py       # 批量分页 KV 适配
+├── engine/
+│   ├── scheduler.py         # continuous batching + chunked prefill
+│   └── engine.py            # 单步 forward + 采样 + 请求状态机
+├── api/
+│   ├── app.py               # FastAPI /healthz /v1/models /v1/chat/completions
+│   ├── trace.py             # $AICODING_TRACE_DIR JSONL + X-Trace-Id
+│   └── thinking.py          # 思考协议拆分 / enable_thinking
 ├── docs/
 │   ├── design.md            # 分页 KV、调度、Triton kernel 设计（中文）
 │   └── pi-models.json.example
@@ -55,7 +56,7 @@ L0-inference-engine/
 | 阶段 | 内容 | 执行要点 | 验收 |
 |---|---|---|---|
 | P0 | 子 git + 环境勘察 | `git init -b main`；检查 GPU/torch/triton/依赖/HF 连通性 | ✅ 子仓库 `a33679a`，RTX 4060 8G、torch 2.5.1+cu121、triton 3.1.0、HF 可达 |
-| P1 | 依赖与模型下载 | `.venv`（`--system-site-packages`）装 `safetensors tokenizers fastapi uvicorn jinja2 httpx pytest huggingface_hub transformers`；下载 `Qwen/Qwen3-0.6B` 到 `models/`（gitignored） | ✅ 311 个权重张量、tokenizer + chat template 齐备；`python -m l0 check` 通过 |
+| P1 | 依赖与模型下载 | `.venv`（`--system-site-packages`）装 `safetensors tokenizers fastapi uvicorn jinja2 httpx pytest huggingface_hub transformers`；下载 `Qwen/Qwen3-0.6B` 到 `models/`（gitignored） | ✅ 311 个权重张量、tokenizer + chat template 齐备；`python cli.py check` 通过 |
 | P2 | Qwen3 前向 + 权重加载 | 纯 torch 实现，safetensors 映射到参数；RoPE/QK-Norm/SwiGLU/tie embeddings | ✅ 纯 torch 实现（RMSNorm/RoPE/QK-Norm/SwiGLU/tie embeddings）；logits 与 HF 最大误差 0.000000e+00，自回归 greedy 输出逐 token 一致；8/8 pytest 全绿 |
 | P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | ✅ Triton 写入结果与 torch 索引写入逐位一致；块守恒无泄漏；端到端 logits 误差 0.0，逐 token 一致 |
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | ✅ 28 项测试全绿；chunked prefill 等价；4 并发吞吐 2.25×（>1.5×） |
@@ -75,8 +76,8 @@ L0-inference-engine/
 cd /home/mirror/projects/dev/aicoding/L0-inference-engine
 python -m venv --system-site-packages .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m l0 check
-.venv/bin/python -m l0 serve --host 127.0.0.1 --port 8000 --model models/Qwen3-0.6B
+.venv/bin/python cli.py check
+.venv/bin/python cli.py serve --host 127.0.0.1 --port 8000 --model models/Qwen3-0.6B
 curl -N http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"qwen3-0.6b","messages":[{"role":"user","content":"你好"}],"stream":true}'
 ```

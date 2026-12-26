@@ -54,12 +54,12 @@
 
 ## P3 分页 KV Cache 与 Triton Kernel 实测（2026-12-26）
 
-- **Triton KV 写入 Kernel (`l0.cache.kv_write.store_kv_cache`)**：
+- **Triton KV 写入 Kernel (`cache.kv_write.store_kv_cache`)**：
   - 核心逻辑：Grid `(num_tokens, num_kv_heads)`，分块向量大小 `BLOCK_D=128`；每个实例负责 1 个 token 的单个 head 的 128 维特征写入，单次 `tl.load` 和 `tl.store` 读写 256 字节（128 个 bfloat16），实现合并内存访存。
   - 负数槽位支持：若 `slot < 0`（padding / 无需缓存）在 Kernel 内部直接 early return 跳过。
   - Strided 访存：支持任意维度与布局的输入（原生支持 4D `[B, H, S, D]` 与 3D `[N, H, D]`），无需在调用前创建 `.contiguous()` 副本。
   - 正确性对齐：在 `B∈{1, 2, 4}`、`S∈{1, 16, 19, 35}`、乱序槽位及负数掩码等 5 组参数组合下，与 PyTorch 纯参考实现对比 `k_cache` 与 `v_cache`，最大绝对误差为 `0.000000e+00`（`torch.equal` 逐位完全一致）。
-- **物理块管理器 (`l0.cache.block_manager.BlockManager`)**：
+- **物理块管理器 (`cache.block_manager.BlockManager`)**：
   - 引用计数与块表映射：以 `block_size=16` 分页管理，支持 `allocate`、`append_slot`、`fork_sequence` 与 `free_sequence`。
   - 块守恒定律验证：在 200 轮高频随机申请、块边界跨越生长、分支共享和释放的压力测试下，每一步均满足 `num_free + num_allocated == num_blocks`（全绿无泄漏）。
 - **端到端全模对齐实测 (`PagedKVCache` vs `SimpleKVCache`)**：
@@ -69,9 +69,9 @@
 
 ## P4 调度器与批处理实测（2026-12-26）
 
-- **模块落盘**：`l0/engine/scheduler.py`（Request 状态机、continuous batching、chunked prefill）、
-  `l0/engine/engine.py`（单步 forward → Triton 写 KV → 分请求采样 → 状态推进）、
-  `l0/cache/batch_cache.py`（批分页 KV 适配器）、`tests/test_scheduler.py`（7 项测试）。
+- **模块落盘**：`engine/scheduler.py`（Request 状态机、continuous batching、chunked prefill）、
+  `engine/engine.py`（单步 forward → Triton 写 KV → 分请求采样 → 状态推进）、
+  `cache/batch_cache.py`（批分页 KV 适配器）、`tests/test_scheduler.py`（7 项测试）。
 - **调度策略**：未完成 prefill 的请求按 FIFO 优先推进至完成；随后 running decode 每步 1 token；
   剩余 token 预算与序列数配额接纳新请求；所有块分配经 `BlockManager.can_grow` 预检，
   块不足时暂停接纳（MVP 无抢占）。
@@ -117,7 +117,7 @@
   1. **思考协议未接通**：`ChatCompletionRequest` 用 `extra="ignore"` 丢弃了
      `chat_template_kwargs` / `enable_thinking` / `reasoning_effort`，模板始终按默认
      `enable_thinking=true` 渲染，且模型输出的 `<think>...</think>` 被原样塞进 `content` 返回，
-     Pi 只能当正文显示（表现为「没有思考强度」）。修复：新增 `l0/api/thinking.py`
+     Pi 只能当正文显示（表现为「没有思考强度」）。修复：新增 `api/thinking.py`
      流式状态机 `ThinkTagParser`，把输出拆为 `reasoning_content` 与 `content`；
      支持 `chat_template_kwargs.enable_thinking`、`enable_thinking`、`reasoning_effort`；
      历史 assistant 正文中的 think 标签在渲染模板前剥离；`stream_options.include_usage`
@@ -126,7 +126,7 @@
      MVP KV 池 = `num_blocks(512) × block_size(16) = 8192` tokens，且
      `SchedulerConfig.max_model_len=8192` 超限返回 400，而 `models.json` 曾写 `contextWindow=32768`。
      修复：`contextWindow` 统一为 **8192**（`models.json` 与 `pi-models.json.example`），
-     并在 `l0/config.py` 注明推导来源；`gpu_memory_utilization` 是未使用字段，已移除。
+     并在 `config.py` 注明推导来源；`gpu_memory_utilization` 是未使用字段，已移除。
   3. **Pi 端能力标注失实**：原 `reasoning: false`、无 `thinkingLevelMap`、无 `compat`，
      `pi --list-models` 显示 thinking=no。修复为 `reasoning: true`，
      `compat.thinkingFormat="qwen-chat-template"`、`supportsReasoningEffort: false`，
@@ -154,7 +154,7 @@
      固定预留 4096 安全 token；`contextWindow=8192` 时 `8192-2713-4096 < 0`，
      Pi 把 `max_tokens` 钳位为 1（trace 实测 `output_tokens=1, finish_reason=length`），
      或客户端显式传大 `max_tokens` 时直接 400。
-     修复：`l0/api/app.py` 仅在 prompt 本身 ≥ `max_model_len` 时返回 400；
+     修复：`api/app.py` 仅在 prompt 本身 ≥ `max_model_len` 时返回 400；
      `prompt + max_tokens` 超限时**自动钳位 max_tokens** 到剩余预算。
   2. **上下文提升到 12288**：`num_blocks` 512→768（KV 池 1376 MiB），
      `max_model_len` 8192→12288，`models.json` / `pi-models.json.example` 同步 12288。

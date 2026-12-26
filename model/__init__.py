@@ -1,6 +1,6 @@
 """L0 模型组件包。"""
-from l0.model.loader import load_model
-from l0.model.qwen3 import (
+from model.loader import load_model
+from model.qwen3 import (
     KVCacheProtocol,
     Qwen3Attention,
     Qwen3DecoderLayer,
@@ -12,7 +12,7 @@ from l0.model.qwen3 import (
     SimpleKVCache,
     apply_rotary_pos_emb,
 )
-from l0.model.tokenizer import TokenizerWrapper, sample_token
+from model.tokenizer import TokenizerWrapper, sample_token
 
 __all__ = [
     "RMSNorm",

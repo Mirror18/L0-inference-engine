@@ -11,7 +11,7 @@
 - **张量形状写在注释里**，用 `B`=batch、`S`=seq、`H`=heads、`D`=head_dim、`V`=vocab；
   例如 `# q: [B, S, num_heads, D], bf16`。
 - **无隐式全局状态**：模型权重、缓存池、请求表都通过实例持有；`config` 只读。
-- **依赖白名单**：`l0/` 下禁止 `import transformers`（仅 `tests/`、`benchmark/` 可用），
+- **依赖白名单**：源码目录（`api` / `cache` / `engine` / `model` / `config.py` / `cli.py`）下禁止 `import transformers`（仅 `tests/`、`benchmark/` 可用），
   禁止 `flash_attn` / `vllm` / `ctransformers` 等推理框架。
 - **错误处理**：面向用户的错误（缺文件、非法参数）抛明确异常或返回 400；内部断言用 `assert`。
 
@@ -19,7 +19,7 @@
 
 - 使用 `pytest`，`pytest.ini` 已设 `pythonpath = .`；从仓库根运行
   `.venv/bin/python -m pytest -q`。
-- 测试文件 `tests/test_<模块名>.py`，与 `l0/<路径>` 对应；fixture 尽量 `scope="module"`
+- 测试文件 `tests/test_<模块名>.py`，与源码模块路径对应；fixture 尽量 `scope="module"`
   复用已加载模型，避免每次重载 1.5G 权重。
 - **断言类型**（按优先级）：
   1. 与 HF 基线对比：`max_abs_diff` 阈值 + `argmax` 逐 token 相等；
@@ -53,11 +53,11 @@
 
 | 阶段 | 必须存在 | 必须通过的验证 |
 |---|---|---|
-| P1 | `.venv`、`requirements.txt`、`l0/config.py`、`l0/__main__.py` | `python -m l0 check` |
-| P2 | `l0/model/*`、`tests/test_model.py` | 8 项测试，HF 对齐 logits diff=0.0 |
-| P3 | `l0/cache/*`、`tests/test_cache.py` | Triton 写入 vs torch 参考逐元素一致；块守恒 |
-| P4 | `l0/engine/*`、`tests/test_scheduler.py` | chunked prefill 等价；4 并发吞吐 > 串行 1.5× |
-| P5 | `l0/api/*`、`docs/pi-models.json.example` | curl 流式 + 非流式；Pi `local-engine` 对话成功 |
+| P1 | `.venv`、`requirements.txt`、`config.py`、`cli.py` | `python cli.py check` |
+| P2 | `model/*`、`tests/test_model.py` | 8 项测试，HF 对齐 logits diff=0.0 |
+| P3 | `cache/*`、`tests/test_cache.py` | Triton 写入 vs torch 参考逐元素一致；块守恒 |
+| P4 | `engine/*`、`tests/test_scheduler.py` | chunked prefill 等价；4 并发吞吐 > 串行 1.5× |
+| P5 | `api/*`、`docs/pi-models.json.example` | curl 流式 + 非流式；Pi `local-engine` 对话成功 |
 | P6 | `benchmark/report.md`、`docs/design.md` | 吞吐/TTFT/显存同表对比 HF 基线 |
 
 ## 6. 工作区初始化检查单
@@ -66,6 +66,6 @@
 cd /home/mirror/projects/dev/aicoding/L0-inference-engine
 git status                       # 子仓库 clean（阶段提交后）
 cd .. && git status              # 父仓库 clean
-.venv/bin/python -m l0 check     # 依赖与模型齐备
+.venv/bin/python cli.py check     # 依赖与模型齐备
 .venv/bin/python -m pytest -q    # 全部测试通过
 ```
