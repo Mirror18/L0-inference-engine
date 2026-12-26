@@ -114,3 +114,57 @@ Head Dim (D = 128)      ──▶ BLOCK_D 向量化读写 (一维连续 Load / S
 | 适用范围 | 开发周期短、100% 对齐基线、无编译依赖 | 极限吞吐、超长上下文显存更优 |
 
 实测表明，在 Qwen3-0.6B（head_dim 128、8 KV heads）下，Gather 操作单次耗时在微秒级别，对吞吐几乎无负面影响，完美满足 MVP 边界要求。
+
+---
+
+## 5. 调度与 Chunked Prefill（P4 落地，P6 文档补齐）
+
+引擎采用**单进程步进式循环**（`l0/engine/engine.py:Engine.step`），每步依次完成
+`scheduler.schedule()` → 拼接 `input_ids`/`position_ids` → `BatchPagedKVCache.prepare_step`
+→ 一次 `Qwen3ForCausalLM.forward` → 分请求采样 → `scheduler.apply_step` → 终止检查与块回收。
+
+调度器（`l0/engine/scheduler.py`）每步的优先级与预算约束：
+
+1. **未完成 prefill 的请求优先**：保持在 `waiting` 队首，按 FIFO 用剩余的
+   `max_num_batched_tokens` 做 chunked prefill 直到 prefill 完成。分片跨步时
+   `computed_len` 推进，`position_ids` 从 `computed_len` 续接，**不会从 0 重启**。
+2. **running decode 每步 1 token**：受 `max_num_seqs` 与 token 预算约束；
+   每个序列在 `BlockManager.grow` 之前都会 `can_grow` 预检，块不足时**暂停该序列**（MVP 无抢占/重算）。
+3. **新请求按 FIFO 接纳**：同样受 token 预算、序列数配额与物理块余量三重约束；
+   块不足时暂停接纳后续请求，避免已接纳请求被饿死。
+
+为什么用 chunked prefill：长 prompt 的 prefill 会独占一整步的算力与显存峰值，
+chunked prefill 把一次大 prefill 拆到多个调度步里与 decode 交错执行，
+既控制了单步激活峰值（8G 显存的关键约束），也让已接纳的 decode 请求不会长时间停顿。
+
+**无抢占的取舍**：BOUNDARY 明确把抢占与重算列为 MVP 之外。
+在 8G 显存的 Qwen3-0.6B 场景下，`block_size=16`、`num_blocks=512`（8192 tokens KV 池）
+配合 `max_num_seqs=16` 已足够覆盖目标并发；块不足时暂停接纳而不是抢占重算，
+实现简单且行为可预测。
+
+---
+
+## 6. 思考协议与上下文边界（P6 补齐）
+
+**思考（thinking）协议**：Qwen3-0.6B 的 chat template 支持 `enable_thinking`：
+
+- `enable_thinking=False` 时模板在 `add_generation_prompt` 处**预填** `<think>\n\n</think>\n\n`，
+  模型直接生成正文；
+- 未传或 `enable_thinking=True` 时模型生成 `<think>...` `</think>`，需在协议层与正文分离。
+
+L0 API 层（`l0/api/thinking.py`）用状态机 `ThinkTagParser` 做流式解析，把模型输出拆成
+两路：`reasoning_content`（思考）与 `content`（正文）。标签允许跨 token 边界，
+流结束时未闭合标签的剩余部分归入 `reasoning_content`。
+请求字段 `chat_template_kwargs.enable_thinking`、`enable_thinking`、`reasoning_effort`
+均可控制开关；历史 assistant 消息里的 `<think>…</think>` 会在渲染模板前剥离，避免多轮回放时
+模型模仿标签格式。
+
+**上下文边界**：Qwen3-0.6B 的 `max_position_embeddings=40960` 是模型结构上限，
+但 L0 的 MVP KV 池容量是 `num_blocks(512) × block_size(16) = 8192` tokens，
+因此对外声明的有效上下文必须取二者较小值 **8192**：
+
+- `SchedulerConfig.max_model_len = 8192`（超出返回 400）；
+- `l0/api/app.py` 的请求校验 `prompt + max_tokens > max_model_len` 拒绝超限；
+- Pi 的 `models.json` 必须配 `contextWindow: 8192`，与引擎一致。
+此前把 `contextWindow` 配成 32768 会导致 Pi 认为还有余量而引擎端 400，
+或者在 KV 池已满时无法继续——这是「上下文未确定」的根因。

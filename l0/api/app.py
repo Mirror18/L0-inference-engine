@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from l0.api.thinking import ThinkTagParser, split_think_tags, strip_think_tags_in_messages
 from l0.api.trace import (
     generate_span_id,
     generate_trace_id,
@@ -48,6 +49,21 @@ class ChatCompletionRequest(BaseModel):
     max_completion_tokens: int | None = None
     stream: bool = False
     stop: list[str] | str | None = None
+    # OpenAI / Qwen 思考控制字段（Pi 的 qwen-chat-template / chat-template 格式会发送）
+    stream_options: dict[str, Any] | None = None
+    chat_template_kwargs: dict[str, Any] | None = None
+    enable_thinking: bool | None = None
+    reasoning_effort: str | None = None
+
+    def resolve_enable_thinking(self) -> bool | None:
+        """解析思考开关：None=模板默认（开启），False=关闭思考，True=开启思考。"""
+        if self.enable_thinking is not None:
+            return self.enable_thinking
+        if self.chat_template_kwargs and "enable_thinking" in self.chat_template_kwargs:
+            return bool(self.chat_template_kwargs["enable_thinking"])
+        if self.reasoning_effort is not None:
+            return self.reasoning_effort not in ("none", "off")
+        return None
 
 
 class AsyncEngine:
@@ -209,12 +225,20 @@ def create_app(engine: Engine) -> FastAPI:
         if not req.messages:
             raise HTTPException(status_code=400, detail="messages 不能为空")
 
-        norm_msgs = normalize_messages(req.messages)
+        norm_msgs = strip_think_tags_in_messages(normalize_messages(req.messages))
+        enable_thinking = req.resolve_enable_thinking()
         try:
-            prompt_text = engine.tokenizer.apply_chat_template(norm_msgs, add_generation_prompt=True)
+            prompt_text = engine.tokenizer.apply_chat_template(
+                norm_msgs, add_generation_prompt=True, enable_thinking=enable_thinking
+            )
             prompt_token_ids = engine.tokenizer.encode(prompt_text)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"对话模板渲染失败: {e}")
+
+        # 关闭思考时模板已预填 <think>\n\n</think>\n\n，无需再做标签解析；
+        # 开启或未显式指定时模型会输出 <think>...</think>，需拆成 reasoning 字段。
+        expect_think_tag = enable_thinking is not False
+        parser = ThinkTagParser(expect_think_tag=expect_think_tag)
 
         max_tok = req.max_completion_tokens if req.max_completion_tokens is not None else req.max_tokens
         if max_tok is None:
@@ -240,7 +264,9 @@ def create_app(engine: Engine) -> FastAPI:
         if req.stream:
             async def sse_stream() -> AsyncIterator[str]:
                 output_tokens: list[int] = []
-                prev_text = ""
+                reasoning_text = ""
+                answer_text = ""
+                prev_raw = ""
                 finish_reason = "stop"
                 err_msg: str | None = None
                 queue = await async_engine.add_request(req_id, prompt_token_ids, params)
@@ -262,16 +288,24 @@ def create_app(engine: Engine) -> FastAPI:
                         if token_id is not None:
                             output_tokens.append(token_id)
                             cur_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
-                            delta = cur_text[len(prev_text):]
-                            prev_text = cur_text
-                            if delta:
+                            raw_delta = cur_text[len(prev_raw):]
+                            prev_raw = cur_text
+                            r_delta, c_delta = parser.feed(raw_delta)
+                            reasoning_text += r_delta
+                            answer_text += c_delta
+                            if r_delta or c_delta:
+                                delta_obj: dict[str, Any] = {}
+                                if r_delta:
+                                    delta_obj["reasoning_content"] = r_delta
+                                if c_delta:
+                                    delta_obj["content"] = c_delta
                                 chunk = {
                                     "id": req_id,
                                     "object": "chat.completion.chunk",
                                     "created": created_ts,
                                     "model": req.model,
                                     "choices": [
-                                        {"index": 0, "delta": {"content": delta}, "finish_reason": None}
+                                        {"index": 0, "delta": delta_obj, "finish_reason": None}
                                     ],
                                 }
                                 yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
@@ -279,6 +313,22 @@ def create_app(engine: Engine) -> FastAPI:
                         if reason is not None:
                             finish_reason = reason
                             break
+
+                    r_delta, c_delta = parser.flush()
+                    if r_delta or c_delta:
+                        delta_obj = {}
+                        if r_delta:
+                            delta_obj["reasoning_content"] = r_delta
+                        if c_delta:
+                            delta_obj["content"] = c_delta
+                        chunk = {
+                            "id": req_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": req.model,
+                            "choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}],
+                        }
+                        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
                     # 结束包
                     final_chunk = {
@@ -291,6 +341,21 @@ def create_app(engine: Engine) -> FastAPI:
                         ],
                     }
                     yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
+                    include_usage = bool((req.stream_options or {}).get("include_usage"))
+                    if include_usage:
+                        usage_chunk = {
+                            "id": req_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": req.model,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": len(prompt_token_ids),
+                                "completion_tokens": len(output_tokens),
+                                "total_tokens": len(prompt_token_ids) + len(output_tokens),
+                            },
+                        }
+                        yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
 
                 except asyncio.CancelledError:
@@ -379,6 +444,17 @@ def create_app(engine: Engine) -> FastAPI:
             )
 
         final_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
+        reasoning_text, answer_text = (
+            split_think_tags(final_text)
+            if expect_think_tag
+            else ("", final_text)
+        )
+        msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": answer_text,
+        }
+        if reasoning_text:
+            msg["reasoning_content"] = reasoning_text
         resp_data = {
             "id": req_id,
             "object": "chat.completion",
@@ -387,10 +463,7 @@ def create_app(engine: Engine) -> FastAPI:
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": final_text,
-                    },
+                    "message": msg,
                     "finish_reason": finish_reason,
                 }
             ],

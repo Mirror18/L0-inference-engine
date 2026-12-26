@@ -71,6 +71,7 @@ def test_chat_completion_non_streaming(app, tmp_path: Path) -> None:
                 "max_tokens": 16,
                 "temperature": 0.0,
                 "stream": False,
+                "chat_template_kwargs": {"enable_thinking": False},
             }
             resp = await client.post(
                 "/v1/chat/completions",
@@ -133,6 +134,7 @@ def test_chat_completion_streaming(app, tmp_path: Path) -> None:
                 "max_tokens": 12,
                 "temperature": 0.0,
                 "stream": True,
+                "chat_template_kwargs": {"enable_thinking": False},
             }
             resp = await client.post(
                 "/v1/chat/completions",
@@ -221,6 +223,7 @@ def test_concurrent_requests_and_block_invariants(app, shared_engine: Engine) ->
                         "max_tokens": 8,
                         "temperature": 0.0,
                         "stream": False,
+                        "chat_template_kwargs": {"enable_thinking": False},
                     },
                 )
 
@@ -232,5 +235,101 @@ def test_concurrent_requests_and_block_invariants(app, shared_engine: Engine) ->
         # 验证并发请求结束后，所有物理块均已归还，无内存泄漏
         assert bm.check_invariants()
         assert bm.num_free_blocks == initial_free
+
+    asyncio.run(_run())
+
+
+def test_enable_thinking_and_reasoning_field(app) -> None:
+    """验证 chat_template_kwargs.enable_thinking 生效，并拆分 reasoning_content。"""
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 关闭思考：模板预填 <think>\n\n</think>\n\n，正文直接给出答案
+            off = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "qwen3-0.6b",
+                    "messages": [{"role": "user", "content": "用一句话回答：1+1等于几？"}],
+                    "max_tokens": 32,
+                    "temperature": 0.0,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                },
+            )
+            assert off.status_code == 200
+            off_msg = off.json()["choices"][0]["message"]
+            assert "<think>" not in off_msg["content"]
+            assert "reasoning_content" not in off_msg
+            assert "2" in off_msg["content"]
+
+            # 开启思考：reasoning_content 与 content 分离（96 tokens 内模型仍在 <think> 中）
+            on = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "qwen3-0.6b",
+                    "messages": [{"role": "user", "content": "用一句话回答：1+1等于几？"}],
+                    "max_tokens": 96,
+                    "temperature": 0.0,
+                    "chat_template_kwargs": {"enable_thinking": True},
+                },
+            )
+            assert on.status_code == 200
+            on_msg = on.json()["choices"][0]["message"]
+            assert "<think>" not in on_msg["content"]
+            assert "<think>" not in on_msg.get("reasoning_content", "")
+            assert on_msg.get("reasoning_content")
+
+            # 流式开启思考：delta 中独立输出 reasoning_content
+            stream = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "qwen3-0.6b",
+                    "messages": [{"role": "user", "content": "用一句话回答：1+1等于几？"}],
+                    "max_tokens": 96,
+                    "temperature": 0.0,
+                    "stream": True,
+                    "chat_template_kwargs": {"enable_thinking": True},
+                },
+            )
+            assert stream.status_code == 200
+            deltas = [
+                json.loads(line[6:])["choices"][0]["delta"]
+                for line in stream.text.splitlines()
+                if line.startswith("data: ") and line.strip() != "data: [DONE]"
+            ]
+            reasoning = "".join(d.get("reasoning_content", "") for d in deltas)
+            answer = "".join(d.get("content", "") for d in deltas)
+            assert reasoning and "<think>" not in reasoning
+            assert "<think>" not in answer
+
+    asyncio.run(_run())
+
+
+def test_stream_usage_option(app) -> None:
+    """验证 stream_options.include_usage 输出 usage chunk。"""
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "qwen3-0.6b",
+                    "messages": [{"role": "user", "content": "你好"}],
+                    "max_tokens": 8,
+                    "temperature": 0.0,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                    "chat_template_kwargs": {"enable_thinking": False},
+                },
+            )
+            assert resp.status_code == 200
+            chunks = [
+                json.loads(line[6:])
+                for line in resp.text.splitlines()
+                if line.startswith("data: ") and line.strip() != "data: [DONE]"
+            ]
+            usage_chunks = [c for c in chunks if c.get("usage")]
+            assert len(usage_chunks) == 1
+            assert usage_chunks[0]["usage"]["prompt_tokens"] > 0
+            assert usage_chunks[0]["usage"]["completion_tokens"] > 0
 
     asyncio.run(_run())

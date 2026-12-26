@@ -63,11 +63,12 @@ class ModelConfig:
 @dataclass(frozen=True)
 class SchedulerConfig:
     block_size: int = 16
-    num_blocks: int = 512          # 512 * 16 * 8 * 128 * 2 * 2 bytes ≈ 256 MiB
+    num_blocks: int = 512          # 512 * 16 = 8192 tokens，KV 池 ≈ 917.5 MiB
     max_num_batched_tokens: int = 2048
     max_num_seqs: int = 16
+    # Qwen3-0.6B 硬件支持 40960，但 MVP KV 池仅 512×16=8192 tokens，
+    # 对外声明的有效上下文必须 ≤ KV 池容量，故定为 8192。
     max_model_len: int = 8192
-    gpu_memory_utilization: float = 0.80
 
     @classmethod
     def from_env(cls) -> "SchedulerConfig":
@@ -79,7 +80,6 @@ class SchedulerConfig:
             max_num_batched_tokens=env_int("L0_MAX_BATCHED_TOKENS", 2048),
             max_num_seqs=env_int("L0_MAX_NUM_SEQS", 16),
             max_model_len=env_int("L0_MAX_MODEL_LEN", 8192),
-            gpu_memory_utilization=float(os.environ.get("L0_GPU_MEM_UTIL", "0.80")),
         )
 
 

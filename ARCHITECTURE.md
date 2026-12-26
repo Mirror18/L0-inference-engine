@@ -42,7 +42,8 @@ l0/config.py              只读配置（共享层，无上游依赖）         
 | 调度 | `l0/engine/scheduler.py` | `Request` 状态机、`Scheduler` 输出每步 `BatchSpec` | P4 |
 | 引擎 | `l0/engine/engine.py` | `Engine.step()`：forward → 写 KV → 采样 → 状态更新 | P4 |
 | Trace | `l0/api/trace.py` | `emit(event)` 追加 JSONL 到 `$AICODING_TRACE_DIR` | P5 |
-| API | `l0/api/app.py` | `GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`（流式/非流式）、`run_server` | P5 |
+| 思考协议 | `l0/api/thinking.py` | `ThinkTagParser`（流式 ` thinking...` 拆分）、`split_think_tags`、`strip_think_tags_in_messages` | ✅ P6 |
+| API | `l0/api/app.py` | `GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`（流式/非流式）、`run_server` | ✅ P5 |
 
 ## 3. 张量与数值约定
 
@@ -77,6 +78,7 @@ L0-inference-engine/
 ├── requirements.txt     # 依赖清单（区分热路径 / 基线）
 ├── pytest.ini           # pythonpath = .
 ├── .gitignore           # 忽略 .venv / models / 缓存
+├── benchmark/           # P6：run.py + report.md + results.json（gitignored）
 ├── l0/                  # 引擎源码（Python 包）
 │   ├── __init__.py
 │   ├── __main__.py

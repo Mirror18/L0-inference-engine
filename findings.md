@@ -111,4 +111,37 @@
   - 并发 3 请求完成后，`eng.block_manager.num_free_blocks == num_blocks`，无任何泄漏。
 - **测试套件**：33 项 pytest 全绿（耗时 ~20.5s）。
 
+## 7. P6 Benchmark、思考协议与上下文边界修复（2026-12-26）
 
+- **已定位的三个引擎侧问题（用户反馈「无法用 / 没有思考强度 / 上下文没确定」）**：
+  1. **思考协议未接通**：`ChatCompletionRequest` 用 `extra="ignore"` 丢弃了
+     `chat_template_kwargs` / `enable_thinking` / `reasoning_effort`，模板始终按默认
+     `enable_thinking=true` 渲染，且模型输出的 `<think>...</think>` 被原样塞进 `content` 返回，
+     Pi 只能当正文显示（表现为「没有思考强度」）。修复：新增 `l0/api/thinking.py`
+     流式状态机 `ThinkTagParser`，把输出拆为 `reasoning_content` 与 `content`；
+     支持 `chat_template_kwargs.enable_thinking`、`enable_thinking`、`reasoning_effort`；
+     历史 assistant 正文中的 think 标签在渲染模板前剥离；`stream_options.include_usage`
+     输出 usage chunk。
+  2. **上下文口径矛盾**：`max_position_embeddings=40960`（模型结构上限）≠ 本引擎可用上下文：
+     MVP KV 池 = `num_blocks(512) × block_size(16) = 8192` tokens，且
+     `SchedulerConfig.max_model_len=8192` 超限返回 400，而 `models.json` 曾写 `contextWindow=32768`。
+     修复：`contextWindow` 统一为 **8192**（`models.json` 与 `pi-models.json.example`），
+     并在 `l0/config.py` 注明推导来源；`gpu_memory_utilization` 是未使用字段，已移除。
+  3. **Pi 端能力标注失实**：原 `reasoning: false`、无 `thinkingLevelMap`、无 `compat`，
+     `pi --list-models` 显示 thinking=no。修复为 `reasoning: true`，
+     `compat.thinkingFormat="qwen-chat-template"`、`supportsReasoningEffort: false`，
+     `thinkingLevelMap` 全档位显式映射（`off: "off"` 可将 `enable_thinking` 置 false）。
+- **Pi 实测（local-engine / qwen3-0.6b）**：
+  - `pi --list-models local-engine` → `context 8.2K / max-out 1.0K / thinking yes`；
+  - `--thinking off` → `thinkingLevel=off`，仅 `text` 块「地球绕太阳公转。」；
+  - `--thinking medium` / `high` → `thinkingLevel=medium/high`，输出含独立 `thinking` 块 + `text` 块；
+  - 模型本身仍会输出思考段落（Qwen3 默认行为），是否展示由 Pi 的 thinking level 决定。
+- **Benchmark（`benchmark/run.py`，prompt 64 × 4，new_tokens 32，greedy，bf16，RTX 4060 8G）**：
+  - L0（SDPA + Triton KV，continuous batching）：2.2971 s，**55.72 tok/s**，
+    TTFT 106.84/106.83/106.83/106.83 ms，峰值显存 2116.48 MiB，块守恒通过；
+  - HF（SDPA，逐请求串行）：4.3920 s，29.14 tok/s，
+    TTFT 914.57/1013.35/994.94/1468.55 ms，峰值显存 1156.86 MiB；
+  - **吞吐加速 1.91×**（验收 >1.5×），显存多 ~960 MiB 来自固定 512-block KV 池（~917.5 MiB）。
+  - 原始数据 `benchmark/results.json`（gitignored），结论表在 `benchmark/report.md`。
+- **测试套件**：40 项 pytest 全绿（新增 `tests/test_thinking.py` 5 项 +
+  `tests/test_api.py` 2 项思考协议/usage 测试）。

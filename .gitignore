@@ -16,6 +16,7 @@ models/
 .cache/
 traces/
 benchmark-results/
+benchmark/results.json
 
 # 环境与密钥
 .env

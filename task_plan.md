@@ -1,7 +1,8 @@
 # L0 推理引擎 · 执行计划
 
 > 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
-> 状态：P5 完成，33 项测试全绿，curl 流式/非流式通过，Pi 选中 `local-engine` 对话成功，Trace 规范落地。准备进入 P6。
+> 状态：P6 完成，40 项测试全绿；benchmark 吞吐 1.91×（55.72 vs 29.14 tok/s）；
+> 思考协议（reasoning_content 拆分 / enable_thinking 开关）与上下文边界（8192）已修复并接入 Pi。
 
 ## 架构选型
 
@@ -59,7 +60,7 @@ L0-inference-engine/
 | P3 | 分页 KV + Triton 写入 kernel | `block_manager.py` + `kv_write.py`；先单序列 prefill/decode 跑通 | ✅ Triton 写入结果与 torch 索引写入逐位一致；块守恒无泄漏；端到端 logits 误差 0.0，逐 token 一致 |
 | P4 | 调度器 + 采样 | continuous batching + chunked prefill；temperature/top_p/top_k/greedy | ✅ 28 项测试全绿；chunked prefill 等价；4 并发吞吐 2.25×（>1.5×） |
 | P5 | OpenAI API + Trace + Pi 接入 | FastAPI 流式 SSE / 非流式，`/v1/models`、`/healthz`；写 `models.json` 的 `local-engine` provider | ✅ 33 项测试全绿；curl 流式/非流式正常；Pi 选中 `local-engine` 对话成功；Trace 规范落地 |
-| P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；分阶段 git commit | 验收表全绿；`git status` 干净 |
+| P6 | Benchmark + 文档 + 提交 | HF 同表对比（吞吐、TTFT、显存）；`docs/design.md`、`benchmark/report.md`；思考协议与上下文边界修复；分阶段 git commit | ✅ 40 项测试全绿；吞吐 1.91×；TTFT/显存同表；Pi thinking off/medium/high 实测通过；`git status` 干净 |
 
 ## 风险与对策
 

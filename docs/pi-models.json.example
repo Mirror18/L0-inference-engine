@@ -10,12 +10,25 @@
         {
           "id": "qwen3-0.6b",
           "name": "Qwen3-0.6B (Local L0 Engine)",
-          "contextWindow": 32768,
+          "contextWindow": 8192,
           "maxTokens": 1024,
           "input": [
             "text"
           ],
-          "reasoning": false
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "off",
+            "minimal": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "high",
+            "max": "high"
+          },
+          "compat": {
+            "thinkingFormat": "qwen-chat-template",
+            "supportsReasoningEffort": false
+          }
         }
       ]
     }
