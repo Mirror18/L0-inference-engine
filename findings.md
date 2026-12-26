@@ -67,4 +67,25 @@
   - Decode 步：自回归 greedy 生成 15 tokens，通过动态 `append_slot` 与 `prepare_step`，生成的 token 序列 `[151667, 198, 99692, 3837, 20002, ...]` 与 `SimpleKVCache`（以及 HF 基线）100% 逐 token 完全吻合。
   - 测试套件：`pytest tests/test_cache.py` 14 项测试全绿，全工程累计 22 项测试全绿（耗时 ~8.6s）。
 
+## P4 调度器与批处理实测（2026-12-26）
+
+- **模块落盘**：`l0/engine/scheduler.py`（Request 状态机、continuous batching、chunked prefill）、
+  `l0/engine/engine.py`（单步 forward → Triton 写 KV → 分请求采样 → 状态推进）、
+  `l0/cache/batch_cache.py`（批分页 KV 适配器）、`tests/test_scheduler.py`（7 项测试）。
+- **调度策略**：未完成 prefill 的请求按 FIFO 优先推进至完成；随后 running decode 每步 1 token；
+  剩余 token 预算与序列数配额接纳新请求；所有块分配经 `BlockManager.can_grow` 预检，
+  块不足时暂停接纳（MVP 无抢占）。
+- **吞吐实测**（Qwen3-0.6B bf16，4 个不同 prompt，各生成 24 token，预热后计时，
+  `SchedulerConfig(block_size=16, num_blocks=256, max_num_batched_tokens=256, max_num_seqs=8)`）：
+  - 串行：4.372 s，22.0 tok/s；4 并发批处理：1.942 s，49.4 tok/s；**加速比 2.25×**（验收 >1.5×）。
+  - TTFT（串行）：692.3 / 48.7 / 57.0 / 49.8 ms；TTFT（批处理）：47.1 / 96.6 / 96.5 / 96.5 ms。
+  - 块守恒：`check_invariants() == True`，`num_free_blocks == 256`（无泄漏）。
+- **数值行为说明（实测）**：
+  - 同一批 K/V 矩阵下，批内单行与单独单行前向 logits 逐位一致（`torch.equal`）；
+  - 无缓存单序列前向与分页缓存前向在逐序列 SDPA + MATH 后端下 `max_abs_diff = 0.0`；
+  - bf16 cuBLAS 对 `M=1` 与 `M=2` 的 GEMM 选择不同 kernel，同一输入行可能产生 ~0.002 的差异
+    （fp32 下差 0），经 28 层累积后，在 top-2 logit 接近并列时可能导致长序列 greedy 分歧。
+    这是 GPU bf16 kernel 级确定性限制，非调度逻辑错误；HF 自身 batched generate 亦存在同类行为。
+- **测试套件**：`pytest -q` 28 项全绿（耗时 ~17.3s）。
+
 

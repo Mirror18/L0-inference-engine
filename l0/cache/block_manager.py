@@ -76,8 +76,36 @@ class BlockManager:
 
     def can_allocate(self, num_tokens: int) -> bool:
         """检查是否有足够的空闲物理块分配给长度为 num_tokens 的序列。"""
-        needed = (num_tokens + self.block_size - 1) // self.block_size if num_tokens > 0 else 0
-        return len(self.free_blocks) >= needed
+        return len(self.free_blocks) >= self.required_blocks(num_tokens)
+
+    def required_blocks(self, num_tokens: int) -> int:
+        """计算容纳 num_tokens 个 token 所需的物理块数。"""
+        return (num_tokens + self.block_size - 1) // self.block_size if num_tokens > 0 else 0
+
+    def can_grow(self, seq_id: str | int, num_tokens: int) -> bool:
+        """检查序列（已有或新建）能否增长到容纳 num_tokens 个 token。"""
+        if seq_id not in self.block_tables:
+            return self.can_allocate(num_tokens)
+        missing = self.required_blocks(num_tokens) - len(self.block_tables[seq_id])
+        return missing <= 0 or len(self.free_blocks) >= missing
+
+    def grow(self, seq_id: str | int, num_tokens: int) -> list[int]:
+        """确保序列的 block table 可容纳 num_tokens 个 token，按需追加物理块。"""
+        if seq_id not in self.block_tables:
+            return self.allocate(seq_id, num_tokens)
+        missing = self.required_blocks(num_tokens) - len(self.block_tables[seq_id])
+        if missing <= 0:
+            return list(self.block_tables[seq_id])
+        if len(self.free_blocks) < missing:
+            raise MemoryError(
+                f"显存物理块不足: 需追加 {missing} 块，当前剩余 {len(self.free_blocks)} 块"
+            )
+        table = self.block_tables[seq_id]
+        for _ in range(missing):
+            bid = self.free_blocks.pop(0)
+            self.blocks[bid].ref_count = 1
+            table.append(bid)
+        return list(table)
 
     def allocate(self, seq_id: str | int, num_tokens: int) -> list[int]:
         """为新序列分配所需的全部物理块，初始化其 block table。

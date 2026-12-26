@@ -6,6 +6,7 @@ from typing import Protocol
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from l0.config import ModelConfig
 
@@ -158,13 +159,50 @@ class Qwen3Attention(nn.Module):
         # 旋转位置编码
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
+        attn_mask: torch.Tensor | None = None
+        chunk_specs: list[tuple[int, int]] | None = None
         if kv_cache is not None:
             k, v = kv_cache.update(k, v, self.layer_idx)
+            # 批处理分页缓存提供每个片段的 (start_pos, total_len)
+            get_specs = getattr(kv_cache, "get_chunk_specs", None)
+            if get_specs is not None:
+                chunk_specs = get_specs()
             if s == 1:
                 is_causal = False
 
         # PyTorch SDPA 支持 GQA
-        attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=is_causal, enable_gqa=True)
+        if chunk_specs is not None:
+            # 逐序列调用 SDPA 并统一锁定 MATH 后端：线性层保持批量计算，
+            # 注意力形状与单序列一致，避免 batched GEMM 与 Flash/MATH 混合精度路径差异。
+            outs: list[torch.Tensor] = []
+            for i, (start_pos, total_len) in enumerate(chunk_specs):
+                qi = q[i : i + 1].contiguous()
+                ki = k[i : i + 1, :, :total_len].contiguous()
+                vi = v[i : i + 1, :, :total_len].contiguous()
+                with sdpa_kernel(SDPBackend.MATH):
+                    if start_pos == 0 and qi.shape[2] == total_len:
+                        out_i = F.scaled_dot_product_attention(
+                            qi, ki, vi, is_causal=True, enable_gqa=True
+                        )
+                    elif qi.shape[2] == 1:
+                        out_i = F.scaled_dot_product_attention(
+                            qi, ki, vi, is_causal=False, enable_gqa=True
+                        )
+                    else:
+                        # chunked prefill 的中间片段：显式因果掩码（含历史偏移）
+                        q_len = qi.shape[2]
+                        causal = torch.arange(total_len, device=q.device)[None, :] <= (
+                            start_pos + torch.arange(q_len, device=q.device)[:, None]
+                        )
+                        mask_i = causal.view(1, 1, q_len, total_len)
+                        out_i = F.scaled_dot_product_attention(
+                            qi, ki, vi,
+                            attn_mask=mask_i, is_causal=False, enable_gqa=True,
+                        )
+                outs.append(out_i)
+            attn_out = torch.cat(outs, dim=0)
+        else:
+            attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=is_causal, enable_gqa=True)
         attn_out = attn_out.transpose(1, 2).contiguous().view(b, s, self.num_heads * self.head_dim)
         return self.o_proj(attn_out)
 
