@@ -172,35 +172,43 @@ class Qwen3Attention(nn.Module):
 
         # PyTorch SDPA 支持 GQA
         if chunk_specs is not None:
-            # 逐序列调用 SDPA 并统一锁定 MATH 后端：线性层保持批量计算，
-            # 注意力形状与单序列一致，避免 batched GEMM 与 Flash/MATH 混合精度路径差异。
-            outs: list[torch.Tensor] = []
-            for i, (start_pos, total_len) in enumerate(chunk_specs):
-                qi = q[i : i + 1].contiguous()
-                ki = k[i : i + 1, :, :total_len].contiguous()
-                vi = v[i : i + 1, :, :total_len].contiguous()
+            get_mask = getattr(kv_cache, "get_attn_mask", None)
+            batch_mask = get_mask() if get_mask is not None else None
+            if batch_mask is not None:
+                # 批量路径：用 BatchPagedKVCache 预计算的 4D 因果掩码一次 SDPA 覆盖全批，
+                # 锁定 MATH 后端保证与逐序列结果逐位一致（实测 torch.equal）。
                 with sdpa_kernel(SDPBackend.MATH):
-                    if start_pos == 0 and qi.shape[2] == total_len:
-                        out_i = F.scaled_dot_product_attention(
-                            qi, ki, vi, is_causal=True, enable_gqa=True
-                        )
-                    elif qi.shape[2] == 1:
-                        out_i = F.scaled_dot_product_attention(
-                            qi, ki, vi, is_causal=False, enable_gqa=True
-                        )
-                    else:
-                        # chunked prefill 的中间片段：显式因果掩码（含历史偏移）
-                        q_len = qi.shape[2]
-                        causal = torch.arange(total_len, device=q.device)[None, :] <= (
-                            start_pos + torch.arange(q_len, device=q.device)[:, None]
-                        )
-                        mask_i = causal.view(1, 1, q_len, total_len)
-                        out_i = F.scaled_dot_product_attention(
-                            qi, ki, vi,
-                            attn_mask=mask_i, is_causal=False, enable_gqa=True,
-                        )
-                outs.append(out_i)
-            attn_out = torch.cat(outs, dim=0)
+                    attn_out = F.scaled_dot_product_attention(
+                        q, k, v, attn_mask=batch_mask, is_causal=False, enable_gqa=True
+                    )
+            else:
+                # 逐序列回退路径（无批掩码的缓存实现）
+                outs: list[torch.Tensor] = []
+                for i, (start_pos, total_len) in enumerate(chunk_specs):
+                    qi = q[i : i + 1].contiguous()
+                    ki = k[i : i + 1, :, :total_len].contiguous()
+                    vi = v[i : i + 1, :, :total_len].contiguous()
+                    with sdpa_kernel(SDPBackend.MATH):
+                        if start_pos == 0 and qi.shape[2] == total_len:
+                            out_i = F.scaled_dot_product_attention(
+                                qi, ki, vi, is_causal=True, enable_gqa=True
+                            )
+                        elif qi.shape[2] == 1:
+                            out_i = F.scaled_dot_product_attention(
+                                qi, ki, vi, is_causal=False, enable_gqa=True
+                            )
+                        else:
+                            q_len = qi.shape[2]
+                            causal = torch.arange(total_len, device=q.device)[None, :] <= (
+                                start_pos + torch.arange(q_len, device=q.device)[:, None]
+                            )
+                            mask_i = causal.view(1, 1, q_len, total_len)
+                            out_i = F.scaled_dot_product_attention(
+                                qi, ki, vi,
+                                attn_mask=mask_i, is_causal=False, enable_gqa=True,
+                            )
+                    outs.append(out_i)
+                attn_out = torch.cat(outs, dim=0)
         else:
             attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=is_causal, enable_gqa=True)
         attn_out = attn_out.transpose(1, 2).contiguous().view(b, s, self.num_heads * self.head_dim)

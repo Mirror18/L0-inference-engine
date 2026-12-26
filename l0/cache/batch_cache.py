@@ -63,6 +63,7 @@ class BatchPagedKVCache:
         # 当前 step 上下文（由 prepare_step 设置）
         self._slot_mapping: torch.Tensor | None = None
         self._attn_mask: torch.Tensor | None = None
+        self._flat_indices: torch.Tensor | None = None
         self._block_tables: list[list[int]] = []
         self._total_lens: list[int] = []
         self._start_positions: list[int] = []
@@ -145,6 +146,19 @@ class BatchPagedKVCache:
             mask[i, 0, ln:] = True
         self._attn_mask = mask
 
+        # 预计算 gather 用的扁平槽位索引 [B * S_padded]：
+        # 每个 (seq, pos) 直接映射到物理槽位，padding 位置指向槽位 0（由 attn_mask 屏蔽）。
+        flat_indices: list[int] = []
+        for table, total in zip(self._block_tables, self._total_lens):
+            for pos in range(s_padded):
+                if pos < total:
+                    flat_indices.append(
+                        table[pos // self.block_size] * self.block_size + pos % self.block_size
+                    )
+                else:
+                    flat_indices.append(0)
+        self._flat_indices = torch.tensor(flat_indices, dtype=torch.long, device=self.device)
+
     def update(
         self,
         k: torch.Tensor,
@@ -171,18 +185,14 @@ class BatchPagedKVCache:
             v_cache=self.v_cache[layer_idx],
         )
 
-        # 2. 按各序列的 block_table gather 历史 K/V，并右填充至 [B, H, S_padded, D]
-        k_full = torch.zeros(
-            self._num_seq, self.num_kv_heads, self._s_padded, self.head_dim,
-            device=self.device, dtype=self.dtype,
-        )
-        v_full = torch.zeros_like(k_full)
-        for i, (table, total) in enumerate(zip(self._block_tables, self._total_lens)):
-            k_gathered = self.k_cache[layer_idx][table].view(-1, self.num_kv_heads, self.head_dim)
-            v_gathered = self.v_cache[layer_idx][table].view(-1, self.num_kv_heads, self.head_dim)
-            k_full[i, :, :total] = k_gathered[:total].transpose(0, 1)
-            v_full[i, :, :total] = v_gathered[:total].transpose(0, 1)
-
+        # 2. 按预计算的扁平槽位索引一次性 gather 历史 K/V → [B, H, S_padded, D]
+        #    index_select 单次 kernel 覆盖全部序列，避免逐序列 fancy-index 与零填充拷贝。
+        assert self._flat_indices is not None
+        flat_k = self.k_cache[layer_idx].view(-1, self.num_kv_heads, self.head_dim)
+        flat_v = self.v_cache[layer_idx].view(-1, self.num_kv_heads, self.head_dim)
+        shape = (self._num_seq, self._s_padded, self.num_kv_heads, self.head_dim)
+        k_full = flat_k.index_select(0, self._flat_indices).view(shape).transpose(1, 2)
+        v_full = flat_v.index_select(0, self._flat_indices).view(shape).transpose(1, 2)
         return k_full, v_full
 
     def get_attn_mask(self) -> torch.Tensor:
@@ -200,6 +210,7 @@ class BatchPagedKVCache:
         self.block_manager.clear()
         self._slot_mapping = None
         self._attn_mask = None
+        self._flat_indices = None
         self._block_tables = []
         self._total_lens = []
         self._start_positions = []

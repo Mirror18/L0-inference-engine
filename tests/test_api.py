@@ -22,7 +22,10 @@ def shared_engine() -> Engine:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = load_model("models/Qwen3-0.6B", device=device, dtype=torch.bfloat16)
     tok = TokenizerWrapper.from_dir("models/Qwen3-0.6B")
-    cfg = SchedulerConfig(block_size=16, num_blocks=64, max_num_batched_tokens=256, max_num_seqs=4)
+    cfg = SchedulerConfig(
+        block_size=16, num_blocks=64, max_num_batched_tokens=256,
+        max_num_seqs=4, max_model_len=1024,
+    )
     return Engine(model=model, tokenizer=tok, sched_cfg=cfg, device=device, seed=42)
 
 
@@ -192,18 +195,57 @@ def test_validation_errors(app) -> None:
             assert resp.status_code == 400
             assert "messages 不能为空" in resp.json().get("detail", "")
 
-            # 超出 max_model_len
+            # prompt 本身超出 max_model_len → 400
+            too_long = "你好 " * 20000
             resp_len = await client.post(
                 "/v1/chat/completions",
                 json={
-                    "messages": [{"role": "user", "content": "你好"}],
-                    "max_tokens": 10000,
+                    "messages": [{"role": "user", "content": too_long}],
+                    "max_tokens": 16,
                 },
             )
             assert resp_len.status_code == 400
             assert "超过 max_model_len" in resp_len.json().get("detail", "")
 
     asyncio.run(_run())
+
+
+def test_max_tokens_clamped_to_context(shared_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """max_tokens 超出剩余上下文时自动钳位，不返回 400。"""
+    monkeypatch.setenv("AICODING_TRACE_DIR", str(tmp_path / "traces"))
+    small_cfg = SchedulerConfig(
+        block_size=16, num_blocks=8, max_num_batched_tokens=64,
+        max_num_seqs=2, max_model_len=64,
+    )
+    engine = Engine(
+        model=shared_engine.model, tokenizer=shared_engine.tokenizer,
+        sched_cfg=small_cfg, device=shared_engine.device, seed=42,
+    )
+    small_app = create_app(engine)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=small_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "qwen3-0.6b",
+                    "messages": [{"role": "user", "content": "你好"}],
+                    "max_tokens": 100000,
+                    "temperature": 0.0,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                },
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["choices"][0]["finish_reason"] in ("stop", "length")
+            assert data["usage"]["completion_tokens"] <= 64
+            assert data["usage"]["prompt_tokens"] + data["usage"]["completion_tokens"] <= 64
+
+    try:
+        asyncio.run(_run())
+    finally:
+        asyncio.run(small_app.state.async_engine.stop())
 
 
 def test_concurrent_requests_and_block_invariants(app, shared_engine: Engine) -> None:

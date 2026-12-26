@@ -35,8 +35,8 @@ $$\text{BlockSize} \times \text{KV\_Heads} \times \text{HeadDim} \times 2 \text{
 单个物理块在全模 28 层（K 与 V 各一份）的总显存占用：
 $$32 \text{ KiB} \times 2 \times 28 = 1.792 \text{ MiB}$$
 
-在默认调度配置 `num_blocks = 512`（可容纳 $512 \times 16 = 8192$ 个 tokens）下：
-$$\text{Total KV Cache VRAM} = 512 \times 1.792 \text{ MiB} \approx 917.5 \text{ MiB}$$
+在默认调度配置 `num_blocks = 768`（可容纳 $768 \times 16 = 12288$ 个 tokens）下：
+$$\text{Total KV Cache VRAM} = 768 \times 1.792 \text{ MiB} \approx 1376 \text{ MiB}$$
 
 加上 Qwen3-0.6B 权重占用约 1.2 GiB，引擎总常驻显存仅约 2.1 GiB，在 8G 显存（可用约 5.5 GiB）的设备上留有充裕的并发与激活显存空间。
 
@@ -138,7 +138,7 @@ chunked prefill 把一次大 prefill 拆到多个调度步里与 decode 交错�
 既控制了单步激活峰值（8G 显存的关键约束），也让已接纳的 decode 请求不会长时间停顿。
 
 **无抢占的取舍**：BOUNDARY 明确把抢占与重算列为 MVP 之外。
-在 8G 显存的 Qwen3-0.6B 场景下，`block_size=16`、`num_blocks=512`（8192 tokens KV 池）
+在 8G 显存的 Qwen3-0.6B 场景下，`block_size=16`、`num_blocks=768`（12288 tokens KV 池）
 配合 `max_num_seqs=16` 已足够覆盖目标并发；块不足时暂停接纳而不是抢占重算，
 实现简单且行为可预测。
 
@@ -160,11 +160,17 @@ L0 API 层（`l0/api/thinking.py`）用状态机 `ThinkTagParser` 做流式解�
 模型模仿标签格式。
 
 **上下文边界**：Qwen3-0.6B 的 `max_position_embeddings=40960` 是模型结构上限，
-但 L0 的 MVP KV 池容量是 `num_blocks(512) × block_size(16) = 8192` tokens，
-因此对外声明的有效上下文必须取二者较小值 **8192**：
+但 L0 的 MVP KV 池容量是 `num_blocks(768) × block_size(16) = 12288` tokens，
+因此对外声明的有效上下文必须取二者较小值 **12288**：
 
-- `SchedulerConfig.max_model_len = 8192`（超出返回 400）；
-- `l0/api/app.py` 的请求校验 `prompt + max_tokens > max_model_len` 拒绝超限；
-- Pi 的 `models.json` 必须配 `contextWindow: 8192`，与引擎一致。
-此前把 `contextWindow` 配成 32768 会导致 Pi 认为还有余量而引擎端 400，
-或者在 KV 池已满时无法继续——这是「上下文未确定」的根因。
+- `SchedulerConfig.max_model_len = 12288`；
+- `l0/api/app.py` 仅在 prompt 本身超过 `max_model_len` 时返回 400；
+  `prompt + max_tokens` 超出剩余上下文时**自动钳位 max_tokens**（不再拒绝整个请求）；
+- Pi 的 `models.json` 必须配 `contextWindow: 12288`，与引擎一致。
+
+为什么不是 8192：Pi 的 `clampMaxTokensToContext` 固定预留 `CONTEXT_SAFETY_TOKENS = 4096`，
+而带工具的 Pi 系统提示词约 2.7K tokens，8192 时 `8192 - 2700 - 4096 < 0`，
+`max_tokens` 被钳位为 1，表现为「能连上但只吐 1 个 token」。12288 下可用输出约 1024 tokens。
+
+**流式 UTF-8 边界**：多字节字符跨 token 时，`tokenizers` 对未完成字节会解码出 U+FFFD；
+流式路径暂缓输出尾部替换符，等后续 token 补齐后再发，避免乱码。

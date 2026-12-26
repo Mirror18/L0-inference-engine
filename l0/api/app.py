@@ -243,13 +243,20 @@ def create_app(engine: Engine) -> FastAPI:
         max_tok = req.max_completion_tokens if req.max_completion_tokens is not None else req.max_tokens
         if max_tok is None:
             max_tok = 512
+        max_tok = max(1, int(max_tok))
 
-        total_needed = len(prompt_token_ids) + max_tok
-        if total_needed > engine.sched_cfg.max_model_len:
+        prompt_len = len(prompt_token_ids)
+        max_model_len = engine.sched_cfg.max_model_len
+        if prompt_len >= max_model_len:
             raise HTTPException(
                 status_code=400,
-                detail=f"prompt ({len(prompt_token_ids)}) + max_tokens ({max_tok}) 超过 max_model_len ({engine.sched_cfg.max_model_len})",
+                detail=f"prompt ({prompt_len}) 超过 max_model_len ({max_model_len})",
             )
+        # 输出预算不足时自动钳位 max_tokens（而不是拒绝整个请求），
+        # 保证 Pi 等客户端在上下文接近上限时仍能继续对话。
+        available = max_model_len - prompt_len
+        if max_tok > available:
+            max_tok = available
 
         params = SamplingParams(
             temperature=req.temperature,
@@ -288,8 +295,14 @@ def create_app(engine: Engine) -> FastAPI:
                         if token_id is not None:
                             output_tokens.append(token_id)
                             cur_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
-                            raw_delta = cur_text[len(prev_raw):]
-                            prev_raw = cur_text
+                            # 多字节 UTF-8 字符跨 token 时，未完成部分会被解码为 U+FFFD；
+                            # 暂缓输出尾部替换符，等后续 token 补齐后再发，避免流式乱码。
+                            stable_text = cur_text.rstrip("\ufffd")
+                            if stable_text.startswith(prev_raw):
+                                raw_delta = stable_text[len(prev_raw):]
+                                prev_raw = stable_text
+                            else:
+                                raw_delta = ""
                             r_delta, c_delta = parser.feed(raw_delta)
                             reasoning_text += r_delta
                             answer_text += c_delta
@@ -314,7 +327,16 @@ def create_app(engine: Engine) -> FastAPI:
                             finish_reason = reason
                             break
 
-                    r_delta, c_delta = parser.flush()
+                    # 流结束：把暂缓的尾部（含可能的 U+FFFD）一次性补齐
+                    final_text = engine.tokenizer.decode(output_tokens, skip_special_tokens=True)
+                    if final_text.startswith(prev_raw) and len(final_text) > len(prev_raw):
+                        r_tail, c_tail = parser.feed(final_text[len(prev_raw):])
+                        prev_raw = final_text
+                    else:
+                        r_tail, c_tail = "", ""
+                    r_flush, c_flush = parser.flush()
+                    r_delta = r_tail + r_flush
+                    c_delta = c_tail + c_flush
                     if r_delta or c_delta:
                         delta_obj = {}
                         if r_delta:

@@ -74,7 +74,7 @@ def run_l0(
     _reset_vram()
     model = load_model(model_dir, device=device, dtype=torch.bfloat16)
     tok = TokenizerWrapper.from_dir(model_dir)
-    cfg = SchedulerConfig(block_size=16, num_blocks=512, max_num_batched_tokens=2048, max_num_seqs=16)
+    cfg = SchedulerConfig()  # 默认：768 blocks × 16 = 12288 tokens 上下文
     engine = Engine(model=model, tokenizer=tok, sched_cfg=cfg, device=device, seed=42)
 
     if warmup:
@@ -171,12 +171,21 @@ def main() -> int:
     ap.add_argument("--prompt-len", type=int, default=64)
     ap.add_argument("--new-tokens", type=int, default=32)
     ap.add_argument("--batch", type=int, default=4)
+    ap.add_argument("--reps", type=int, default=3, help="每后端重复次数，取中位数")
     ap.add_argument("--out", default="benchmark/results.json")
     args = ap.parse_args()
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
     tok = TokenizerWrapper.from_dir(args.model)
     prompts = make_prompts(tok, args.prompt_len, args.batch)
+
+    def _median(runs: list[BenchResult]) -> BenchResult:
+        ordered = sorted(runs, key=lambda r: r.total_seconds)
+        return ordered[len(ordered) // 2]
+
+    l0_runs = [run_l0(args.model, prompts, args.new_tokens) for _ in range(args.reps)]
+    hf_runs = [run_hf(args.model, prompts, args.new_tokens) for _ in range(args.reps)]
+    l0 = _median(l0_runs)
+    hf = _median(hf_runs)
 
     results = {
         "env": {
@@ -187,9 +196,13 @@ def main() -> int:
             "prompt_len": args.prompt_len,
             "new_tokens": args.new_tokens,
             "batch": args.batch,
+            "reps": args.reps,
         },
-        "l0": asdict(run_l0(args.model, prompts, args.new_tokens)),
-        "hf": asdict(run_hf(args.model, prompts, args.new_tokens)),
+        "l0": asdict(l0),
+        "hf": asdict(hf),
+        "l0_all_seconds": [r.total_seconds for r in l0_runs],
+        "hf_all_seconds": [r.total_seconds for r in hf_runs],
+        "speedup": round(hf.total_seconds / l0.total_seconds, 2),
     }
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

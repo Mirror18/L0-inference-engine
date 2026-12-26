@@ -6,4 +6,4 @@
 - [x] P3 分页 KV Cache + Triton 写入 kernel（14 项测试全绿，Triton 逐位一致，端到端 logits 误差 0.0）
 - [x] P4 continuous batching / chunked prefill / 采样（28 项测试全绿，4 并发吞吐 2.25×）
 - [x] P5 OpenAI API + Trace + Pi 接入（33 项测试全绿，Pi local-engine 对话成功，Trace 规范落地）
-- [x] P6 benchmark、文档、提交（40 项测试全绿，吞吐 1.91×，思考协议与上下文边界修复）
+- [x] P6 benchmark、文档、提交（41 项测试全绿，吞吐 3.16×，思考协议 / 上下文 12288 / 400 钳位 / 流式乱码修复）

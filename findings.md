@@ -145,3 +145,33 @@
   - 原始数据 `benchmark/results.json`（gitignored），结论表在 `benchmark/report.md`。
 - **测试套件**：40 项 pytest 全绿（新增 `tests/test_thinking.py` 5 项 +
   `tests/test_api.py` 2 项思考协议/usage 测试）。
+
+## 8. P6 修复：400 错误、上下文 12288、流式乱码与吞吐优化（2026-12-26）
+
+- **用户反馈「会报 400，上下文可以小但现在不能用」的根因与修复**：
+  1. **400 根因**：`prompt + max_tokens > max_model_len` 直接返回 400。
+     Pi 带工具时系统提示词约 2713 tokens，而 Pi 的 `clampMaxTokensToContext`
+     固定预留 4096 安全 token；`contextWindow=8192` 时 `8192-2713-4096 < 0`，
+     Pi 把 `max_tokens` 钳位为 1（trace 实测 `output_tokens=1, finish_reason=length`），
+     或客户端显式传大 `max_tokens` 时直接 400。
+     修复：`l0/api/app.py` 仅在 prompt 本身 ≥ `max_model_len` 时返回 400；
+     `prompt + max_tokens` 超限时**自动钳位 max_tokens** 到剩余预算。
+  2. **上下文提升到 12288**：`num_blocks` 512→768（KV 池 1376 MiB），
+     `max_model_len` 8192→12288，`models.json` / `pi-models.json.example` 同步 12288。
+     Pi 实测：`pi --list-models local-engine` → `context 12.3K / max-out 1.0K / thinking yes`；
+     带工具对话 `input_tokens=2713, output_tokens=181, finish_reason=stop`，不再 400、不再 1 token。
+  3. **流式 UTF-8 乱码**：多字节字符跨 token 时 `tokenizers` 对未完成字节解码出 U+FFFD，
+     原 `cur_text[len(prev):]` 会把替换符发出去（实测输出出现 `�作区`）。
+     修复：流式路径暂缓输出尾部 U+FFFD，等后续 token 补齐；流结束时一次性补齐。
+- **性能优化（benchmark 从 1.27–1.49× 提升到 3.16×）**：
+  - 热点定位：单步 decode 77.6 ms，其中逐序列 MATH SDPA 24.7 ms/步、KV gather 22.9 ms/步。
+  - Attention 批量化：用 `BatchPagedKVCache` 预计算的 4D 因果掩码做一次批量 SDPA（仍锁 MATH 后端），
+    与逐序列结果 `torch.equal` 逐位一致，6.8 ms/步。
+  - KV gather 扁平化：`prepare_step` 预计算扁平槽位索引 `[B*S_padded]`，
+    `update` 用单次 `index_select` 覆盖全批，padding 指向槽位 0 由 attn_mask 屏蔽。
+  - 优化后单步 35.5 ms，吞吐 ~101 tok/s。
+- **Benchmark 复测（prompt 64×4，new_tokens 32，greedy，3 次取中位数）**：
+  - L0：1.2651 s，**101.18 tok/s**，TTFT 44.16 ms，峰值显存 2564.48 MiB；
+  - HF：3.9941 s，32.05 tok/s，TTFT 886–1066 ms，峰值显存 1156.86 MiB；
+  - **加速 3.16×**（验收 >1.5×）；3 次原始耗时 L0 1.28/1.27/1.21 s，HF 3.67/4.20/3.99 s。
+- **测试套件**：41 项 pytest 全绿（新增 `test_max_tokens_clamped_to_context`）。

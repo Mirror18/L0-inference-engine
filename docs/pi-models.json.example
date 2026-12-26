@@ -10,7 +10,7 @@
         {
           "id": "qwen3-0.6b",
           "name": "Qwen3-0.6B (Local L0 Engine)",
-          "contextWindow": 8192,
+          "contextWindow": 12288,
           "maxTokens": 1024,
           "input": [
             "text"

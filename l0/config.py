@@ -63,12 +63,14 @@ class ModelConfig:
 @dataclass(frozen=True)
 class SchedulerConfig:
     block_size: int = 16
-    num_blocks: int = 512          # 512 * 16 = 8192 tokens，KV 池 ≈ 917.5 MiB
+    num_blocks: int = 768          # 768 * 16 = 12288 tokens，KV 池 ≈ 1376 MiB
     max_num_batched_tokens: int = 2048
     max_num_seqs: int = 16
-    # Qwen3-0.6B 硬件支持 40960，但 MVP KV 池仅 512×16=8192 tokens，
-    # 对外声明的有效上下文必须 ≤ KV 池容量，故定为 8192。
-    max_model_len: int = 8192
+    # Qwen3-0.6B 硬件支持 40960，但 MVP KV 池仅 768×16=12288 tokens；
+    # 对外声明的有效上下文必须 ≤ KV 池容量，故定为 12288。
+    # 选 12288 而非 8192：Pi 会为上下文预留 4096 安全 token，
+    # 8192 时系统提示词（~2.7K）+ 4096 已无输出空间，max_tokens 被钳位为 1。
+    max_model_len: int = 12288
 
     @classmethod
     def from_env(cls) -> "SchedulerConfig":
@@ -76,10 +78,10 @@ class SchedulerConfig:
             return int(os.environ.get(name, default))
         return cls(
             block_size=env_int("L0_BLOCK_SIZE", 16),
-            num_blocks=env_int("L0_NUM_BLOCKS", 512),
+            num_blocks=env_int("L0_NUM_BLOCKS", 768),
             max_num_batched_tokens=env_int("L0_MAX_BATCHED_TOKENS", 2048),
             max_num_seqs=env_int("L0_MAX_NUM_SEQS", 16),
-            max_model_len=env_int("L0_MAX_MODEL_LEN", 8192),
+            max_model_len=env_int("L0_MAX_MODEL_LEN", 12288),
         )
 
 
