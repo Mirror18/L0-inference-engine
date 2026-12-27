@@ -260,8 +260,8 @@ def resolve_tools(req: ChatCompletionRequest) -> list[dict[str, Any]] | None:
     return dumped or None
 
 
-def create_app(engine: Engine) -> FastAPI:
-    """基于 Engine 实例构建 FastAPI 应用。"""
+def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
+    """基于 Engine 实例构建 FastAPI 应用。`model_id` 为 `/v1/models` 对外暴露的模型名。"""
     async_engine = AsyncEngine(engine)
 
     @asynccontextmanager
@@ -292,7 +292,7 @@ def create_app(engine: Engine) -> FastAPI:
             "object": "list",
             "data": [
                 {
-                    "id": "qwen3-0.6b",
+                    "id": model_id,
                     "object": "model",
                     "created": 1700000000,
                     "owned_by": "l0",
@@ -615,6 +615,7 @@ def run_server(
     tokenizer = TokenizerWrapper.from_dir(model_dir)
     sched_cfg = SchedulerConfig.from_env()
     engine = Engine(model=model, tokenizer=tokenizer, sched_cfg=sched_cfg, device=dev)
-    app = create_app(engine)
+    model_id = Path(model_dir).name.lower().replace("_", "-")
+    app = create_app(engine, model_id=model_id or "qwen3-0.6b")
     print(f"[INFO] L0 服务启动于 http://{host}:{port}")
     uvicorn.run(app, host=host, port=port, log_level="info")
