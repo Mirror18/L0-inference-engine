@@ -39,6 +39,7 @@
 - [`explanation/paged-kv-and-scheduling.md`](explanation/paged-kv-and-scheduling.md)：分页 KV、BlockManager、Triton 写入 kernel、SDPA Gather、调度与 chunked prefill。
 - [`explanation/thinking-and-context.md`](explanation/thinking-and-context.md)：思考协议与上下文边界 12288。
 - [`explanation/tool-call-protocol.md`](explanation/tool-call-protocol.md)：工具调用协议 P7。
+- [`explanation/testing-architecture.md`](explanation/testing-architecture.md)：测试设计、测试目录架构、数值对齐/API 测试分层与夹具。
 
 ## 阶段报告：[`phase-reports/`](phase-reports/README.md)
 
