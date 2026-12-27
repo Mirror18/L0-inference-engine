@@ -75,7 +75,7 @@ class ChatMessage(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    model: str = "qwen3-0.6b"
+    model: str | None = None
     messages: list[ChatMessage] = Field(default_factory=list)
     temperature: float = 0.7
     top_p: float = 1.0
@@ -323,8 +323,13 @@ def resolve_tools(req: ChatCompletionRequest) -> list[dict[str, Any]] | None:
     return dumped or None
 
 
-def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
+def create_app(engine: Engine, *, model_id: str | None = None) -> FastAPI:
     """基于 Engine 实例构建 FastAPI 应用。`model_id` 为 `/v1/models` 对外暴露的模型名。"""
+    served_model_id = (
+        model_id
+        or (Path(engine.tokenizer.model_dir).name.lower().replace("_", "-") if getattr(engine.tokenizer, "model_dir", "") else "")
+        or "local-model"
+    )
     async_engine = AsyncEngine(engine)
 
     @asynccontextmanager
@@ -353,7 +358,7 @@ def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
     async def admin_metrics() -> dict[str, Any]:
         """控制面指标：PagedAttention 显存块水位、Continuous Batching 队列与累计吞吐。"""
         payload = async_engine.snapshot_metrics()
-        payload["model"] = model_id
+        payload["model"] = served_model_id
         payload["status"] = "ok"
         return payload
 
@@ -363,7 +368,7 @@ def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
             "object": "list",
             "data": [
                 {
-                    "id": model_id,
+                    "id": served_model_id,
                     "object": "model",
                     "created": 1700000000,
                     "owned_by": "l0",
@@ -561,7 +566,7 @@ def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
                         trace_id=trace_id,
                         span_id=span_id,
                         parent_id=parent_id,
-                        model=req.model,
+                        model=served_model_id,
                         input_tokens=len(prompt_token_ids),
                         output_tokens=len(output_tokens),
                         latency_ms=latency,
@@ -628,7 +633,7 @@ def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
                 trace_id=trace_id,
                 span_id=span_id,
                 parent_id=parent_id,
-                model=req.model,
+                model=served_model_id,
                 input_tokens=len(prompt_token_ids),
                 output_tokens=len(output_tokens),
                 latency_ms=latency,
@@ -687,6 +692,6 @@ def run_server(
     sched_cfg = SchedulerConfig.from_env()
     engine = Engine(model=model, tokenizer=tokenizer, sched_cfg=sched_cfg, device=dev)
     model_id = Path(model_dir).name.lower().replace("_", "-")
-    app = create_app(engine, model_id=model_id or "qwen3-0.6b")
+    app = create_app(engine, model_id=model_id)
     print(f"[INFO] L0 服务启动于 http://{host}:{port}")
     uvicorn.run(app, host=host, port=port, log_level="info")

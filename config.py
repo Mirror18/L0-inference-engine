@@ -90,5 +90,5 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8000
     model_dir: str = "models/Qwen3-0.6B"
-    served_model_name: str = "qwen3-0.6b"
+    served_model_name: str = ""
     trace_dir: str = field(default_factory=lambda: os.environ.get("AICODING_TRACE_DIR", "./traces"))

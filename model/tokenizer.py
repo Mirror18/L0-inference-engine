@@ -22,8 +22,10 @@ class TokenizerWrapper:
         eos_token_id: int | None = None,
         pad_token_id: int | None = None,
         stop_token_ids: set[int] | None = None,
+        model_dir: str | Path | None = None,
     ) -> None:
         self.tokenizer = tokenizer
+        self.model_dir = str(model_dir) if model_dir is not None else ""
         self.chat_template_str = chat_template
         self.bos_token_id = bos_token_id
         self.eos_token_id = eos_token_id or 151645
@@ -67,6 +69,7 @@ class TokenizerWrapper:
             eos_token_id=eos_id,
             pad_token_id=pad_id,
             stop_token_ids=stop_ids,
+            model_dir=path,
         )
 
     def apply_chat_template(

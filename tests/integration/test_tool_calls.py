@@ -98,7 +98,15 @@ class FakeEngine:
                 self.num_requests = len(self._active)
                 if self.on_finish is not None:
                     self.on_finish(
-                        SimpleNamespace(req_id=req_id, finish_reason=self._finish_reason)
+                        SimpleNamespace(
+                            req_id=req_id,
+                            finish_reason=self._finish_reason,
+                            prompt_len=len(self.last_prompt_ids),
+                            output_token_ids=[],
+                            ttft=None,
+                            finished_at=None,
+                            created_at=0.0,
+                        )
                     )
 
     def abort_request(self, req_id: str) -> None:
