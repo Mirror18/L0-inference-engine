@@ -375,3 +375,42 @@ def test_stream_usage_option(app) -> None:
             assert usage_chunks[0]["usage"]["completion_tokens"] > 0
 
     asyncio.run(_run())
+
+
+def test_admin_metrics_reports_kv_cache_and_scheduler(app) -> None:
+    """GET /admin/metrics 返回 PagedAttention 显存块水位与 Continuous Batching 队列指标。"""
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/admin/metrics")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "ok" and data["model"] == "qwen3-0.6b"
+            kv = data["kv_cache"]
+            assert kv["num_blocks"] == 64 and kv["block_size"] == 16
+            assert kv["used_blocks"] + kv["free_blocks"] == kv["num_blocks"]
+            assert 0.0 <= kv["utilization"] <= 1.0
+            sched = data["scheduler"]
+            assert set(["running", "waiting", "max_num_seqs", "max_num_batched_tokens", "max_model_len"]) <= set(sched)
+            req = data["requests"]
+            assert set(["total", "completed", "active", "avg_ttft_ms", "tokens_per_s"]) <= set(req)
+
+            # 发起一次流式请求后：TTFT 被统计进指标，块归还后 used 回落
+            payload = {
+                "model": "qwen3-0.6b",
+                "messages": [{"role": "user", "content": "/no_think hi"}],
+                "max_tokens": 4,
+                "temperature": 0.0,
+                "stream": True,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            async with client.stream("POST", "/v1/chat/completions", json=payload) as stream:
+                assert stream.status_code == 200
+                async for _ in stream.aiter_lines():
+                    pass
+            after = (await client.get("/admin/metrics")).json()
+            assert after["requests"]["completed"] >= 1
+            assert after["requests"]["avg_ttft_ms"] is not None
+            assert after["kv_cache"]["used_blocks"] == 0
+
+    asyncio.run(_run())

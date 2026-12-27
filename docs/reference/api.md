@@ -8,6 +8,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/healthz` | 存活探针 |
+| `GET` | `/admin/metrics` | 控制面指标：分页 KV 显存块水位、调度队列（Running/Waiting）与 TTFT/吞吐统计 |
 | `GET` | `/v1/models` | OpenAI 兼容模型列表 |
 | `POST` | `/v1/chat/completions` | 对话补全（流式 SSE / 非流式 JSON，支持工具调用） |
 
@@ -27,6 +28,23 @@ CORS：`allow_origins=["*"]`，允许全部方法与请求头。
   "data": [{"id": "qwen3-0.6b", "object": "model", "created": 1700000000, "owned_by": "l0"}]
 }
 ```
+
+## `GET /admin/metrics`
+
+```json
+{
+  "status": "ok", "model": "qwen3-0.6b",
+  "kv_cache": {"num_blocks": 256, "used_blocks": 3, "free_blocks": 253, "block_size": 16, "utilization": 0.0117},
+  "scheduler": {"running": 1, "waiting": 0, "max_num_seqs": 8, "max_num_batched_tokens": 2048, "max_model_len": 4096},
+  "requests": {"total": 10, "completed": 9, "active": 1, "prompt_tokens": 120, "output_tokens": 240,
+               "avg_ttft_ms": 58.4, "avg_latency_ms": 512.3, "tokens_per_s": 12.5, "uptime_s": 19.2}
+}
+```
+
+- `kv_cache` 直接读取 `BlockManager.num_allocated_blocks / num_free_blocks / num_blocks`，满足块守恒定律；
+- `scheduler.running/waiting` 为 `Scheduler` 实时队列长度；
+- `requests.avg_ttft_ms` 来自请求对象的 `first_token_at - created_at`（SSE 流式 Trace `attrs.ttft_ms` 同源），
+  仅统计产生过首 token 的已完成请求。
 
 ## `POST /v1/chat/completions`
 

@@ -114,6 +114,18 @@ class AsyncEngine:
         self._new_req_event = asyncio.Event()
         self._step_task: asyncio.Task | None = None
         self._running = False
+        self._started_at = time.time()
+        # 轻量运行统计（供 /admin/metrics 实时观测）
+        self.stats: dict[str, Any] = {
+            "total_requests": 0,
+            "completed_requests": 0,
+            "failed_requests": 0,
+            "prompt_tokens": 0,
+            "output_tokens": 0,
+            "ttft_ms_sum": 0.0,
+            "ttft_count": 0,
+            "latency_ms_sum": 0.0,
+        }
 
         # 挂载回调
         self.engine.on_token = self._handle_token
@@ -125,9 +137,59 @@ class AsyncEngine:
             q.put_nowait((token_id, None))
 
     def _handle_finish(self, req: SchedRequest) -> None:
+        self.stats["completed_requests"] += 1
+        self.stats["prompt_tokens"] += req.prompt_len
+        self.stats["output_tokens"] += len(req.output_token_ids)
+        ttft = req.ttft
+        if ttft is not None:
+            self.stats["ttft_ms_sum"] += ttft * 1000.0
+            self.stats["ttft_count"] += 1
+        if req.finished_at is not None:
+            self.stats["latency_ms_sum"] += (req.finished_at - req.created_at) * 1000.0
         q = self._queues.get(req.req_id)
         if q is not None:
             q.put_nowait((None, req.finish_reason or "stop"))
+
+    def snapshot_metrics(self) -> dict[str, Any]:
+        """采集分页 KV 显存块水位、调度队列与累计吞吐指标。"""
+        bm = self.engine.block_manager
+        sched = self.engine.scheduler
+        used = bm.num_allocated_blocks
+        total = bm.num_blocks
+        stats = self.stats
+        completed = int(stats["completed_requests"])
+        ttft_count = int(stats["ttft_count"])
+        avg_ttft_ms = round(stats["ttft_ms_sum"] / ttft_count, 2) if ttft_count else None
+        avg_latency_ms = round(stats["latency_ms_sum"] / completed, 2) if completed else None
+        elapsed_s = max(1e-6, time.time() - self._started_at)
+        tokens_per_s = round(int(stats["output_tokens"]) / elapsed_s, 2)
+        return {
+            "kv_cache": {
+                "num_blocks": total,
+                "used_blocks": used,
+                "free_blocks": bm.num_free_blocks,
+                "block_size": bm.block_size,
+                "utilization": round(used / total, 4) if total else 0.0,
+            },
+            "scheduler": {
+                "running": len(sched.running),
+                "waiting": len(sched.waiting),
+                "max_num_seqs": self.engine.sched_cfg.max_num_seqs,
+                "max_num_batched_tokens": self.engine.sched_cfg.max_num_batched_tokens,
+                "max_model_len": self.engine.sched_cfg.max_model_len,
+            },
+            "requests": {
+                "total": int(stats["total_requests"]),
+                "completed": completed,
+                "active": self.engine.num_requests,
+                "prompt_tokens": int(stats["prompt_tokens"]),
+                "output_tokens": int(stats["output_tokens"]),
+                "avg_ttft_ms": avg_ttft_ms,
+                "avg_latency_ms": avg_latency_ms,
+                "tokens_per_s": tokens_per_s,
+                "uptime_s": round(elapsed_s, 1),
+            },
+        }
 
     async def start(self) -> None:
         if self._running:
@@ -172,6 +234,7 @@ class AsyncEngine:
     ) -> asyncio.Queue[tuple[int | None, str | None]]:
         if not self._running:
             await self.start()
+        self.stats["total_requests"] += 1
         queue: asyncio.Queue[tuple[int | None, str | None]] = asyncio.Queue()
         self._queues[req_id] = queue
         req = self.engine.add_request(req_id, prompt_token_ids, params)
@@ -285,6 +348,14 @@ def create_app(engine: Engine, *, model_id: str = "qwen3-0.6b") -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/admin/metrics")
+    async def admin_metrics() -> dict[str, Any]:
+        """控制面指标：PagedAttention 显存块水位、Continuous Batching 队列与累计吞吐。"""
+        payload = async_engine.snapshot_metrics()
+        payload["model"] = model_id
+        payload["status"] = "ok"
+        return payload
 
     @app.get("/v1/models")
     async def list_models() -> dict[str, Any]:
