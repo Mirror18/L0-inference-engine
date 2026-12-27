@@ -21,9 +21,9 @@
 
 | 层级 | 目标 | 对应文件 | 依赖 |
 |---|---|---|---|
-| 单元测试 | 纯逻辑/不变量：块管理、think 标签解析、tool-call 解析与流式状态机 | `test_cache.py`（BlockManager 部分）、`test_thinking.py`、`test_tool_calls.py`（纯解析部分） | 仅 Python/torch CPU |
-| 数值/实现对齐测试 | 自研前向、KV Cache、Triton kernel、采样与 HF/PyTorch 基线对齐 | `test_model.py`、`test_cache.py`（store_kv_cache/PagedKVCache）、`test_scheduler.py` | 模型权重、GPU/Triton（部分支持 CPU fallback） |
-| 服务/接口测试 | FastAPI OpenAI 兼容入口、流式/非流式、并发、thinking 参数、原生工具调用 | `test_api.py`、`test_tool_calls.py`（API 部分） | 模型权重、httpx/ASGI |
+| 单元测试 | 纯逻辑/不变量：块管理、think 标签解析、tool-call 解析与流式状态机 | `integration/test_cache.py`（BlockManager 部分）、`unit/test_thinking.py`、`integration/test_tool_calls.py`（纯解析部分） | 仅 Python/torch CPU |
+| 数值/实现对齐测试 | 自研前向、KV Cache、Triton kernel、采样与 HF/PyTorch 基线对齐 | `integration/test_model.py`、`integration/test_cache.py`（store_kv_cache/PagedKVCache）、`integration/test_scheduler.py` | 模型权重、GPU/Triton（部分支持 CPU fallback） |
+| 服务/接口测试 | FastAPI OpenAI 兼容入口、流式/非流式、并发、thinking 参数、原生工具调用 | `integration/test_api.py`、`integration/test_tool_calls.py`（API 部分） | 模型权重、httpx/ASGI |
 
 ## 3. 测试目录架构
 
@@ -31,35 +31,18 @@
 L0-inference-engine/
 ├── pytest.ini
 └── tests/
-    ├── test_model.py          # 权重绑定、tokenizer 对齐、前向 logits、greedy 生成（无缓存/有缓存）、采样
-    ├── test_cache.py          # BlockManager 分配/释放/refcount/随机守恒、store_kv_cache Triton vs Torch、PagedKVCache 对齐
-    ├── test_scheduler.py      # chunked prefill 状态、块预算准入、批量 prefill 对齐、continuous batching 吞吐、采样模式
-    ├── test_api.py            # /healthz、/v1/models、非流式/流式 chat completions、参数校验、并发与块不变量、thinking/usage
-    ├── test_thinking.py       # think 标签切分与跨 token 边界流式解析
-    └── test_tool_calls.py     # tool-call 解析/流式解析/模板渲染/消息归一化 + API 原生工具调用端到端
+    ├── __init__.py
+    ├── unit/                          # 纯逻辑、无模型权重依赖
+    │   └── test_thinking.py
+    └── integration/                   # 真实模型/权重、GPU/Triton、API 集成
+        ├── test_model.py
+        ├── test_cache.py
+        ├── test_scheduler.py
+        ├── test_api.py
+        └── test_tool_calls.py
 ```
 
-### 文件职责
-
-- **`test_model.py`**
-  - 模块级 fixture 加载自研模型与 HF `AutoModelForCausalLM` / tokenizer（对比基线）；
-  - 验证 weight tying、tokenizer 特殊 token 对齐、forward logits 对齐（容差断言）、
-    greedy 生成（无 KV cache / 有 KV cache）与 HF 输出一致、`sample_token` 行为。
-- **`test_cache.py`**
-  - `BlockManager`：初始状态、分配/释放、容量增长边界、slot mapping、引用计数与 fork、OOM、随机分配释放守恒性质；
-  - kernel：`store_kv_cache` Triton 实现与 PyTorch 实现逐元素对齐（参数化 shape），CPU fallback；
-  - `PagedKVCache` 单序列与参考实现对齐。
-- **`test_scheduler.py`**
-  - `Scheduler` 状态演算（chunked prefill、block budget 准入、抢占/重算）；
-  - batch prefill logits 与逐条前向对齐、continuous batching 吞吐下限、不同采样模式与 stop 条件。
-- **`test_api.py`**
-  - 使用 FastAPI app + 共享真实 `Engine` 的 module fixture；
-  - 覆盖健康检查、模型列表、非流式/流式请求、参数校验、`max_tokens` 夹断到上下文、
-    并发请求后 BlockManager 不变量、enable_thinking/reasoning 字段、流式 usage 选项；
-  - Trace 输出指向 `tmp_path`。
-- **`test_thinking.py`** / **`test_tool_calls.py`**
-  - 纯解析逻辑 + tokenizer 模板 + 流式增量解析；API 部分覆盖非流式/流式工具调用、
-    工具历史回填、畸形调用降级为文本、`tool_choice="none"` 隐藏工具。
+> 目录按 `unit/`、`integration/`、`e2e/` 分层组织；公共夹具在 `tests/conftest.py`，替身在 `tests/stubs/` / `tests/fakes.py`，辅助脚本在 `tests/helpers/`。pytest 从 `tests/` 递归收集。
 
 ## 4. 夹具与环境约定
 
@@ -69,7 +52,7 @@ L0-inference-engine/
 
 ## 5. 扩展规范
 
-- 新增算子/kernel：在 `test_cache.py` 增加与 PyTorch 参考实现的数值对齐测试（含边界 shape `b/h/s/d`）；
-- 新增调度策略：在 `test_scheduler.py` 先加状态演算单测，再用真实模型校验生成结果与逐条前向一致；
-- 新增 API 字段/协议：在 `test_api.py` 补契约测试；工具调用协议改动同步补 `test_tool_calls.py` 纯解析与 API 两侧用例；
+- 新增算子/kernel：在 `integration/test_cache.py` 增加与 PyTorch 参考实现的数值对齐测试（含边界 shape `b/h/s/d`）；
+- 新增调度策略：在 `integration/test_scheduler.py` 先加状态演算单测，再用真实模型校验生成结果与逐条前向一致；
+- 新增 API 字段/协议：在 `integration/test_api.py` 补契约测试；工具调用协议改动同步补 `integration/test_tool_calls.py` 纯解析与 API 两侧用例；
 - 断言数值对齐时使用显式容差，禁止仅断言「不报错」。
