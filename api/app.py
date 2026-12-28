@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -361,6 +362,10 @@ def create_app(engine: Engine, *, model_id: str | None = None) -> FastAPI:
         await async_engine.stop()
 
     app = FastAPI(title="L0 Inference Engine", version="0.1.0", lifespan=lifespan)
+    _root = str(Path(__file__).resolve().parents[2])
+    if _root not in sys.path: sys.path.insert(0, _root)
+    from platform_bridge.log_config import install_fastapi_trace_middleware
+    app = install_fastapi_trace_middleware(app, layer="L0", service="l0-inference")
     app.state.engine = engine
     app.state.async_engine = async_engine
 
@@ -806,6 +811,10 @@ def run_server(
     device: str | None = None,
 ) -> None:
     """启动 L0 推理引擎 HTTP 服务。"""
+    _root = str(Path(__file__).resolve().parents[2])
+    if _root not in sys.path: sys.path.insert(0, _root)
+    from platform_bridge.log_config import configure_logging
+    configure_logging("L0", "l0-inference")
     dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[INFO] 正在从 {model_dir} 加载模型到 {dev}...")
     model = load_model(model_dir, device=dev)
@@ -815,4 +824,5 @@ def run_server(
     model_id = Path(model_dir).name.lower().replace("_", "-")
     app = create_app(engine, model_id=model_id)
     print(f"[INFO] L0 服务启动于 http://{host}:{port}")
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    uvicorn.run(app, host=host, port=port, log_level="info",
+                log_config=None)  # 沿用根 JSON Formatter（含 trace_id）

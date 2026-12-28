@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +30,19 @@ def resolve_trace_path() -> Path:
 
 
 def append_trace_event(event: dict[str, Any], path: Path | None = None) -> None:
-    """向指定或默认 trace 文件追加一条 JSONL 事件。"""
+    """写一条 Trace 事件：db 模式直写 PG traces.spans，否则追加 JSONL。"""
+    if os.environ.get("AICODING_TRACE_BACKEND", "file").lower() == "db":
+        try:
+            root = str(Path(__file__).resolve().parents[2])
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            from platform_bridge.trace_client import write_event
+            write_event(event)
+            return
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[WARN] event=degrade component=trace_db reason=insert_failed fallback=none trace_id={event.get('trace_id')} error={exc}", file=_sys.stderr)
+            return
     target = path or resolve_trace_path()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +51,6 @@ def append_trace_event(event: dict[str, Any], path: Path | None = None) -> None:
             f.write(line)
     except Exception as e:
         # Trace 写入失败不应中断正常业务流程
-        import sys
         print(f"[WARN] 写入 trace 失败: {e}", file=sys.stderr)
 
 
